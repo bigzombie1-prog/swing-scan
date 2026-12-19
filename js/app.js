@@ -34,7 +34,7 @@ const st = {
   stroke: 'auto', hand: 'R', level: LEVELS[localStorage.getItem('swingscan.level')] ? localStorage.getItem('swingscan.level') : 'adv', mode: 'idle', tab: 'result', token: 0,
   fr: null, an: null, blob: null, url: null, name: '', sessionId: null, date: null, brightness: NaN,
   showResult: false, skeleton: true, exporting: false, progress: 0, busyLabel: '', sel: 0,
-  target: 6, voice: voiceSupported && localStorage.getItem('swingscan.voice') !== '0', coachLog: spoken, live: null, tool: null, shapes: [], pending: null, sessions: [],
+  target: 6, selfie: localStorage.getItem('swingscan.selfie') === '1', voice: voiceSupported && localStorage.getItem('swingscan.voice') !== '0', coachLog: spoken, live: null, tool: null, shapes: [], pending: null, sessions: [],
 };
 window.__app = st;
 
@@ -218,7 +218,7 @@ async function startLive() {
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }, audio: false,
+      video: { facingMode: { ideal: st.selfie ? 'user' : 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }, audio: false,
     });
   } catch (e) {
     toast(e && e.name === 'NotAllowedError' ? '카메라 사용이 허용되지 않았습니다. 주소창의 카메라 권한을 확인해 주세요.'
@@ -238,7 +238,7 @@ async function startLive() {
     const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: st.target ? 5e6 : 2.5e6 } : undefined);
     rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
     rec.start(1000);
-    st.live = { stream, fr: newFrames(), t0: performance.now(), lastT: -1, lastAn: 0, gap: 300, saidTI: -1, an: null, rec, chunks, lock: null };
+    st.live = { stream, fr: newFrames(), t0: performance.now(), lastT: -1, lastAn: 0, gap: 300, saidTI: -1, mirror: st.selfie, an: null, rec, chunks, lock: null };
     // 화면이 꺼지면 분석도 멈추므로 촬영 중에는 화면을 켜 둔다
     if (navigator.wakeLock) navigator.wakeLock.request('screen').then((l) => { if (st.live) st.live.lock = l; else l.release(); }, () => {});
     if (st.voice) speak('코치를 시작합니다. 준비되면 치세요.');
@@ -261,7 +261,7 @@ function liveTick() {
     L.lastAn = now; L.gap = Math.max(300, (performance.now() - now) * 8); // 오래 찍어 계산이 무거워지면 간격을 늘린다
     sayNewSwing(L, t);
   }
-  drawScan(ctx, { an: L.an, fr: L.fr, time: t, source: cam, srcW: cam.videoWidth, srcH: cam.videoHeight, live: true, target: st.target, skeleton: st.skeleton });
+  drawScan(ctx, { an: L.an, fr: L.fr, time: t, source: cam, srcW: cam.videoWidth, srcH: cam.videoHeight, mirror: L.mirror, live: true, target: st.target, skeleton: st.skeleton });
   const sw = L.an.swings;
   if ((st.target && sw.length >= st.target && t > sw[st.target - 1].tScore + 1.5) || t > (st.target ? 300 : 900)) stopLive(true);
 }
@@ -333,6 +333,7 @@ function ui() {
   $('btnCancel').hidden = !!st.live || st.busyLabel === '촬영 정리 중';
   $('btnCam').textContent = st.mode === 'live' ? '촬영 끝내기' : '카메라 실시간';
   $('btnCam').classList.toggle('danger', st.mode === 'live');
+  $('btnFace').classList.toggle('on', st.selfie); $('btnFace').textContent = st.selfie ? '셀카 카메라' : '후면 카메라'; $('btnFace').disabled = st.mode === 'live';
   $('btnVoice').classList.toggle('on', st.voice); $('btnVoice').textContent = st.voice ? '음성 코치 켬' : '음성 코치 끔'; $('btnVoice').hidden = !voiceSupported;
   $('btnResult').classList.toggle('on', st.showResult);
   $('btnExport').disabled = st.exporting || !st.an || !st.an.summary;
@@ -801,6 +802,8 @@ seg($('toolSeg'), (v) => {
   redrawShapes();
 }, true);
 $('selTarget').addEventListener('change', (e) => { st.target = Number(e.target.value); });
+// 셀카: 화면 쪽 카메라. 촬영 중 화면은 거울처럼 좌우를 뒤집어 보여 주고, 저장되는 영상과 분석은 실제 방향 그대로다.
+$('btnFace').addEventListener('click', () => { if (st.mode === 'live') return; st.selfie = !st.selfie; localStorage.setItem('swingscan.selfie', st.selfie ? '1' : '0'); ui(); toast(st.selfie ? '셀카 카메라로 찍습니다 (화면은 거울처럼 보입니다)' : '후면 카메라로 찍습니다'); });
 $('btnVoice').addEventListener('click', () => { st.voice = !st.voice; localStorage.setItem('swingscan.voice', st.voice ? '1' : '0'); if (st.voice) speak('음성 코치를 켰습니다.'); else hush(); ui(); });
 $('btnFile').addEventListener('click', () => $('file').click());
 $('file').addEventListener('change', (e) => {
