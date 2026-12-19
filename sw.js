@@ -6,7 +6,7 @@ const BIG = 'swingscan-vendor-v1';
 const FILES = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
   'js/app.js', 'js/coach.js', 'js/decode.js', 'js/metrics.js', 'js/mistakes.js', 'js/pose.js', 'js/pwa.js',
-  'js/render.js', 'js/standards.js', 'js/store.js', 'js/strokes.js',
+  'js/render.js', 'js/sound.js', 'js/standards.js', 'js/store.js', 'js/strokes.js',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
 ];
 

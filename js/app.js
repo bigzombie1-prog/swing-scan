@@ -8,6 +8,7 @@ import { MISTAKE_NOTE } from './mistakes.js';
 import { openDecoder } from './decode.js';
 import { speak, hush, coachLine, closingLine, voiceSupported, spoken } from './coach.js';
 import { installHtml } from './pwa.js';
+import { decodeSound, tapSound, matchHits } from './sound.js';
 
 const $ = (id) => document.getElementById(id);
 const cv = $('cv'), ctx = cv.getContext('2d');
@@ -35,7 +36,7 @@ const st = {
   stroke: 'auto', hand: 'R', level: LEVELS[localStorage.getItem('swingscan.level')] ? localStorage.getItem('swingscan.level') : 'auto', rungLock: null, mode: 'idle', tab: 'result', token: 0,
   fr: null, an: null, blob: null, url: null, name: '', sessionId: null, date: null, brightness: NaN,
   showResult: false, skeleton: true, exporting: false, progress: 0, busyLabel: '', sel: 0,
-  target: 6, selfie: localStorage.getItem('swingscan.selfie') === '1', voice: voiceSupported && localStorage.getItem('swingscan.voice') !== '0', coachLog: spoken, live: null, tool: null, shapes: [], pending: null, sessions: [],
+  target: 6, selfie: localStorage.getItem('swingscan.selfie') === '1', voice: voiceSupported && localStorage.getItem('swingscan.voice') !== '0', mic: localStorage.getItem('swingscan.mic') !== '0', snd: null, coachLog: spoken, live: null, tool: null, shapes: [], pending: null, sessions: [],
 };
 window.__app = st;
 
@@ -147,6 +148,9 @@ async function loadVideo(blob, name, opts = {}) {
     if (token !== st.token) return;
     st.fr = fr; st.brightness = bright; st.causal = !!opts.live; st.rungLock = opts.rung || null; st.fromHistory = !!opts.id;
     st.sessionId = opts.id || Date.now(); st.date = opts.date || Date.now();
+    // 타구음 확인용 소리: 실시간은 촬영 때 적어 둔 것, 그 밖에는 영상 파일에서 풀어 읽는다
+    st.snd = opts.sound !== undefined ? opts.sound : await decodeSound(blob);
+    if (token !== st.token) return;
     st.shapes = []; redrawShapes();
     reanalyze(false);
     st.mode = 'review';
@@ -179,6 +183,7 @@ function reanalyze(doSave = true) {
     const L = st.an.ladder;
     localStorage.setItem('swingscan.rung', String(L.locked ? (L.cleared && st.an.swings.length >= 5 ? Math.min(LADDER.length - 1, L.idx + 1) : L.idx) : L.idx));
   }
+  st.an.sound = matchHits(st.snd, st.an.swings);
   st.sel = st.an.summary ? st.an.summary.bestIdx : 0;
   // 동작·손 설정이 영상과 안 맞아 보이면 더 잘 맞는 설정을 알려 준다 (서브는 구조가 달라 견주지 않는다)
   st.suggest = null;
@@ -211,12 +216,12 @@ async function save() {
     checks: an.summary.per.map((p) => ({ key: p.key, short: p.short, avg: p.avg })),
   };
   try {
-    await store.saveSession(meta, { blob: meta.hasVideo ? st.blob : null, frames: packFrames(st.fr), brightness: st.brightness });
+    await store.saveSession(meta, { blob: meta.hasVideo ? st.blob : null, frames: packFrames(st.fr), brightness: st.brightness, sound: st.snd });
     navigator.storage?.persist?.();
   } catch (e) {
     try {
       meta.hasVideo = false;
-      await store.saveSession(meta, { blob: null, frames: packFrames(st.fr), brightness: st.brightness });
+      await store.saveSession(meta, { blob: null, frames: packFrames(st.fr), brightness: st.brightness, sound: st.snd });
       toast('저장 공간이 부족해 점수만 기록했습니다');
     } catch (e2) { toast('기록을 저장하지 못했습니다'); }
   }
@@ -231,9 +236,14 @@ async function refreshSessions() {
 async function startLive() {
   let stream;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: st.selfie ? 'user' : 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }, audio: false,
-    });
+    const video = { facingMode: { ideal: st.selfie ? 'user' : 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } };
+    // 타구음을 있는 그대로 담으려고 통화용 소리 다듬기(울림 제거·소음 줄이기·자동 음량)는 끈다
+    const audio = st.mic ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 } : false;
+    try { stream = await navigator.mediaDevices.getUserMedia({ video, audio }); } catch (e) {
+      if (!audio) throw e;
+      stream = await navigator.mediaDevices.getUserMedia({ video, audio: false }); // 마이크만 막힌 경우: 영상만으로 계속
+      toast('마이크를 쓸 수 없어 소리 없이 촬영합니다', 4000);
+    }
   } catch (e) {
     toast(e && e.name === 'NotAllowedError' ? '카메라 사용이 허용되지 않았습니다. 주소창의 카메라 권한을 확인해 주세요.'
       : e && e.name === 'NotFoundError' ? '연결된 카메라가 없습니다.' : '카메라를 열 수 없습니다.', 5000);
@@ -248,14 +258,18 @@ async function startLive() {
     await initPose('lite');
     newStream();
     const chunks = [];
-    const mime = ['video/mp4;codecs=avc1.42E01E', 'video/webm;codecs=vp9', 'video/webm'].find((m) => MediaRecorder.isTypeSupported(m));
+    const hasMic = stream.getAudioTracks().length > 0;
+    const mime = (hasMic ? ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4;codecs=avc1.42E01E,opus', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']
+      : ['video/mp4;codecs=avc1.42E01E', 'video/webm;codecs=vp9', 'video/webm']).find((m) => MediaRecorder.isTypeSupported(m));
+    const tap = hasMic ? await Promise.race([tapSound(stream), sleep(1500).then(() => null)]) : null;
     const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: st.target ? 5e6 : 2.5e6 } : undefined);
     rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
     rec.start(1000);
-    st.live = { stream, fr: newFrames(), t0: performance.now(), lastT: -1, lastAn: 0, gap: 300, saidTI: -1, mirror: st.selfie, level: liveLevel(), an: null, rec, chunks, lock: null };
+    st.live = { stream, fr: newFrames(), t0: performance.now(), lastT: -1, lastAn: 0, gap: 300, saidTI: -1, mirror: st.selfie, level: liveLevel(), an: null, rec, chunks, lock: null, tap };
     // 화면이 꺼지면 분석도 멈추므로 촬영 중에는 화면을 켜 둔다
     if (navigator.wakeLock) navigator.wakeLock.request('screen').then((l) => { if (st.live) st.live.lock = l; else l.release(); }, () => {});
     if (st.voice) speak('코치를 시작합니다. 준비되면 치세요.');
+    if (hasMic && st.voice) toast('소리도 녹음합니다. 이어폰에서 코치 목소리가 뭉개지면 「소리 녹음」을 끄세요.', 5000);
     st.mode = 'live'; ui();
   } catch (e) {
     stream.getTracks().forEach((t) => t.stop());
@@ -301,13 +315,14 @@ async function stopLive(keep) {
   st.mode = 'analyzing'; st.busyLabel = '촬영 정리 중'; st.progress = 1; ui();
   const stopped = once(L.rec, 'stop');
   try { L.rec.stop(); await Promise.race([stopped, sleep(3000)]); } catch (e) { /* 이미 멈춤 */ }
+  const sound = L.tap ? L.tap.stop(L.t0) : null;
   L.stream.getTracks().forEach((t) => t.stop());
   cam.srcObject = null;
   if (L.lock) L.lock.release().catch(() => {});
   if (st.voice) { if (keep && L.an && L.an.swings.length) speak(closingLine(L.an)); else hush(); }
   if (!keep || L.fr.t.length < 10) { st.mode = st.an ? 'review' : 'idle'; ui(); return; }
   const stamp = new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
-  await loadVideo(new Blob(L.chunks, { type: L.rec.mimeType || 'video/webm' }), `실시간 촬영 ${stamp}`, { frames: L.fr, live: true, rung: st.level === 'auto' ? L.level : null });
+  await loadVideo(new Blob(L.chunks, { type: L.rec.mimeType || 'video/webm' }), `실시간 촬영 ${stamp}`, { frames: L.fr, live: true, sound, rung: st.level === 'auto' ? L.level : null });
 }
 
 // ───────── 화면 그리기 ─────────
@@ -348,6 +363,7 @@ function ui() {
   $('btnCam').textContent = st.mode === 'live' ? '촬영 끝내기' : '카메라 실시간';
   $('btnCam').classList.toggle('danger', st.mode === 'live');
   $('btnFace').classList.toggle('on', st.selfie); $('btnFace').textContent = st.selfie ? '셀카 카메라' : '후면 카메라'; $('btnFace').disabled = st.mode === 'live';
+  $('btnMic').classList.toggle('on', st.mic); $('btnMic').textContent = st.mic ? '소리 녹음 켬' : '소리 녹음 끔'; $('btnMic').disabled = st.mode === 'live';
   $('btnVoice').classList.toggle('on', st.voice); $('btnVoice').textContent = st.voice ? '음성 코치 켬' : '음성 코치 끔'; $('btnVoice').hidden = !voiceSupported;
   $('btnResult').classList.toggle('on', st.showResult);
   $('btnExport').disabled = st.exporting || !st.an || !st.an.summary;
@@ -408,6 +424,14 @@ function renderResult() {
   const mk = sm.mistakes || [], mkFound = mk.filter((x) => x.found).length;
   // 풋워크·준비 측정 카드 (채점에는 넣지 않는다)
   const ft = an.summary.foot;
+  const sd = an.sound, msT = (v) => (Number.isFinite(v) ? `${v >= 0 ? '+' : '−'}${Math.abs(Math.round(v * 1000))}ms` : '–');
+  const soundHtml = !sd ? '' : `<div class="card" id="soundCard"><h3>타구음 확인 <span class="badge" style="margin-left:6px">채점 제외</span></h3><p class="sub">소리가 스스로 스윙을 찾지 않고, 영상이 잡은 임팩트 앞뒤 ${sd.win}초 안에서만 들었습니다. 그 밖의 소리는 옆 코트 소리로 보고 버립니다.</p>
+    <div class="tbl-wrap"><table class="wrap"><thead><tr><th>항목</th><th>값</th><th>뜻</th></tr></thead><tbody style="cursor:default">
+    <tr><td>소리가 잡힌 스윙</td><td>${sd.hits} / ${sd.n}개</td><td>안 잡힌 스윙은 공 없이 한 빈 스윙이거나 소리가 묻힌 것입니다</td></tr>
+    <tr><td>영상 임팩트와 소리의 차이</td><td>${msT(sd.med)}${Number.isFinite(sd.spread) ? ` (흩어짐 ±${Math.round(sd.spread * 1000)}ms)` : ''}</td><td>차이는 기기마다 일정하게 생기는 지연이고, 흩어짐이 작을수록 영상만으로 잡은 임팩트 시각이 믿을 만합니다</td></tr>
+    <tr><td>스윙과 상관없는 날카로운 소리</td><td>${sd.stray}번 (그중 내 타구음만큼 큰 것 ${sd.strayLoud}번)</td><td>소리만으로 스윙을 찾았다면 속았을 횟수입니다. ${Math.round(sd.dur)}초 동안 들은 값</td></tr>
+    </tbody></table></div>
+    <p class="sub" style="margin:8px 0 0">스윙별: ${sd.per.map((p, i) => `<b>${i + 1}</b> ${p.hit ? msT(p.dt) : '소리 없음'}`).join(' · ')}</p></div>`;
   const footHtml = !ft ? '' : `<div class="card"><h3>풋워크·준비 측정 <span class="badge" style="margin-left:6px">채점 제외</span></h3><p class="sub">다리가 보인 스윙 ${ft.n}개의 임팩트 순간을 잰 값입니다. 공개 영상 13편에서 이 값들은 수준에 따라 뚜렷하게 갈리지 않아 아직 점수에는 넣지 않습니다.</p>
     <div class="tbl-wrap"><table class="wrap"><thead><tr><th>항목</th><th>내 값</th><th>참고 (같은 방식으로 잰 값)</th></tr></thead><tbody style="cursor:default">
     <tr><td>스탠스</td><td>오픈 ${ft.open} · 세미오픈 ${ft.semi} · 뉴트럴·클로즈 ${ft.closed}</td><td>선수 연습: 오픈 14 · 세미오픈 37 · 뉴트럴·클로즈 42</td></tr>
@@ -462,6 +486,7 @@ function renderResult() {
   ${stdHtml}
   ${mkHtml}
   ${footHtml}
+  ${soundHtml}
   <div class="card"><h3>원인과 훈련 추천</h3><p class="sub">점수를 가장 많이 깎은 항목부터 고칩니다.</p>${drills}</div>
   <div class="card"><h3>힘 전달 순서 · ${sel.n}회차</h3><p class="sub">좋은 스윙은 골반 → 어깨 → 팔꿈치 → 손목 순서로 속도가 최고에 이릅니다. 전체 ${an.swings.length}개 중 ${sm.chainOk}개가 이 순서였습니다.</p>
     ${chainSvg(sel)}
@@ -636,7 +661,7 @@ $('tab-history').addEventListener('click', async (e) => {
   st.stroke = meta.stroke; st.hand = meta.hand;
   setSeg($('strokeSeg'), st.stroke); setSeg($('handSeg'), st.hand);
   setTab('result');
-  await loadVideo(data.blob, meta.name, { frames: unpackFrames(data.frames), id: meta.id, date: meta.date, brightness: data.brightness, live: !!meta.live, rung: meta.live && meta.auto && LEVELS[meta.level] ? meta.level : null });
+  await loadVideo(data.blob, meta.name, { frames: unpackFrames(data.frames), sound: data.sound, id: meta.id, date: meta.date, brightness: data.brightness, live: !!meta.live, rung: meta.live && meta.auto && LEVELS[meta.level] ? meta.level : null });
   renderHistory();
 });
 
@@ -834,6 +859,7 @@ seg($('toolSeg'), (v) => {
 $('selTarget').addEventListener('change', (e) => { st.target = Number(e.target.value); });
 // 셀카: 화면 쪽 카메라. 촬영 중 화면은 거울처럼 좌우를 뒤집어 보여 주고, 저장되는 영상과 분석은 실제 방향 그대로다.
 $('btnFace').addEventListener('click', () => { if (st.mode === 'live') return; st.selfie = !st.selfie; localStorage.setItem('swingscan.selfie', st.selfie ? '1' : '0'); ui(); toast(st.selfie ? '셀카 카메라로 찍습니다 (화면은 거울처럼 보입니다)' : '후면 카메라로 찍습니다'); });
+$('btnMic').addEventListener('click', () => { if (st.mode === 'live') return; st.mic = !st.mic; localStorage.setItem('swingscan.mic', st.mic ? '1' : '0'); ui(); toast(st.mic ? '실시간 촬영 때 소리도 함께 녹음합니다(타구음 확인용)' : '소리는 녹음하지 않습니다'); });
 $('btnVoice').addEventListener('click', () => { st.voice = !st.voice; localStorage.setItem('swingscan.voice', st.voice ? '1' : '0'); if (st.voice) speak('음성 코치를 켰습니다.'); else hush(); ui(); });
 $('btnFile').addEventListener('click', () => $('file').click());
 $('file').addEventListener('change', (e) => {
