@@ -1,9 +1,9 @@
 import { initPose, detect, newStream } from './pose.js';
-import { analyze, newFrames, packFrames, unpackFrames, stateAt } from './metrics.js';
+import { analyze, ladderStat, newFrames, packFrames, unpackFrames, stateAt } from './metrics.js';
 import { STROKES } from './strokes.js';
 import { drawScan, drawResult, drawIdle, drawProgress, drawVideo } from './render.js';
 import * as store from './store.js';
-import { LEVELS, SOURCES, BASIS, BASIS_NAME, STANDARDS } from './standards.js';
+import { LEVELS, LADDER, PASS, SOURCES, BASIS, BASIS_NAME, STANDARDS } from './standards.js';
 import { MISTAKE_NOTE } from './mistakes.js';
 import { openDecoder } from './decode.js';
 import { speak, hush, coachLine, closingLine, voiceSupported, spoken } from './coach.js';
@@ -32,7 +32,7 @@ async function hiddenVideo(src) {
 }
 
 const st = {
-  stroke: 'auto', hand: 'R', level: LEVELS[localStorage.getItem('swingscan.level')] ? localStorage.getItem('swingscan.level') : 'adv', mode: 'idle', tab: 'result', token: 0,
+  stroke: 'auto', hand: 'R', level: LEVELS[localStorage.getItem('swingscan.level')] ? localStorage.getItem('swingscan.level') : 'auto', rungLock: null, mode: 'idle', tab: 'result', token: 0,
   fr: null, an: null, blob: null, url: null, name: '', sessionId: null, date: null, brightness: NaN,
   showResult: false, skeleton: true, exporting: false, progress: 0, busyLabel: '', sel: 0,
   target: 6, selfie: localStorage.getItem('swingscan.selfie') === '1', voice: voiceSupported && localStorage.getItem('swingscan.voice') !== '0', coachLog: spoken, live: null, tool: null, shapes: [], pending: null, sessions: [],
@@ -145,7 +145,7 @@ async function loadVideo(blob, name, opts = {}) {
       bright = ok.length ? ok.reduce((a, b) => a + b, 0) / ok.length : NaN;
     }
     if (token !== st.token) return;
-    st.fr = fr; st.brightness = bright; st.causal = !!opts.live;
+    st.fr = fr; st.brightness = bright; st.causal = !!opts.live; st.rungLock = opts.rung || null; st.fromHistory = !!opts.id;
     st.sessionId = opts.id || Date.now(); st.date = opts.date || Date.now();
     st.shapes = []; redrawShapes();
     reanalyze(false);
@@ -163,9 +163,22 @@ async function loadVideo(blob, name, opts = {}) {
   }
 }
 
+// 내 단계(다음에 도전할 단계의 번호)를 기기에 기억해 둔다. 실시간 촬영은 이 단계 기준으로 처음부터 끝까지 채점한다.
+const myRung = () => Math.max(0, Math.min(LADDER.length - 1, Number(localStorage.getItem('swingscan.rung')) || 0));
+const liveLevel = () => (st.level === 'auto' ? LADDER[myRung()] : st.level);
 function reanalyze(doSave = true) {
   if (!st.fr) return;
-  st.an = analyze(st.fr, { stroke: st.stroke, hand: st.hand, level: st.level, neutral: 'auto', brightness: st.brightness, causal: st.causal });
+  const auto = st.level === 'auto';
+  st.an = analyze(st.fr, { stroke: st.stroke, hand: st.hand, level: auto && st.rungLock ? st.rungLock : st.level, rungHint: st.an && st.an.ladder ? st.an.ladder.idx : myRung(), neutral: 'auto', brightness: st.brightness, causal: st.causal });
+  if (auto && st.rungLock) {
+    // 실시간 촬영분: 촬영 때 말해 준 점수와 같도록 그때의 단계 기준을 그대로 쓴다
+    const idx = LADDER.indexOf(st.rungLock), stat = ladderStat(st.an);
+    st.an.ladder = { auto: true, locked: true, idx, rung: st.rungLock, below: idx > 0 ? LADDER[idx - 1] : null, stat, cleared: stat >= PASS };
+  }
+  if (st.an.ladder && st.an.swings.length >= 3 && !st.fromHistory) {
+    const L = st.an.ladder;
+    localStorage.setItem('swingscan.rung', String(L.locked ? (L.cleared && st.an.swings.length >= 5 ? Math.min(LADDER.length - 1, L.idx + 1) : L.idx) : L.idx));
+  }
   st.sel = st.an.summary ? st.an.summary.bestIdx : 0;
   // 동작·손 설정이 영상과 안 맞아 보이면 더 잘 맞는 설정을 알려 준다 (서브는 구조가 달라 견주지 않는다)
   st.suggest = null;
@@ -174,13 +187,13 @@ function reanalyze(doSave = true) {
     const mixedNow = st.stroke === 'auto';
     for (const stroke of mixedNow ? ['auto'] : ['forehand', 'backhand']) for (const hand of ['R', 'L']) {
       if (stroke === st.stroke && hand === st.hand) continue;
-      const a = analyze(st.fr, { stroke, hand, level: st.level, neutral: 'auto', causal: st.causal });
+      const a = analyze(st.fr, { stroke, hand, level: st.an.level, neutral: 'auto', causal: st.causal });
       if (a.summary && a.summary.avg >= base + (mixedNow ? 10 : 15) && a.swings.length >= Math.max(2, st.an.swings.length * 0.4) && (!st.suggest || a.summary.avg > st.suggest.avg)) st.suggest = { stroke, hand, avg: a.summary.avg };
     }
   }
   // 포핸드·백핸드 한쪽으로만 보고 있는데 섞인 영상이면 '자동'을 권한다
   if (!st.suggest && (st.stroke === 'forehand' || st.stroke === 'backhand')) {
-    const a = analyze(st.fr, { stroke: 'auto', hand: st.hand, level: st.level, neutral: 'auto', causal: st.causal });
+    const a = analyze(st.fr, { stroke: 'auto', hand: st.hand, level: st.an.level, neutral: 'auto', causal: st.causal });
     const other = a.swings.filter((s) => s.stroke !== st.stroke && s.strokeSure).length;
     if (a.summary && other >= 2 && a.swings.length >= st.an.swings.length + 2) st.suggest = { stroke: 'auto', hand: st.hand, avg: a.summary.avg, mixed: true, n: a.swings.length, other };
   }
@@ -192,7 +205,7 @@ async function save() {
   const an = st.an;
   if (!an || !an.summary || !st.blob) return;
   const meta = {
-    id: st.sessionId, date: st.date, name: st.name, stroke: st.stroke, hand: st.hand, level: st.level,
+    id: st.sessionId, date: st.date, name: st.name, stroke: st.stroke, hand: st.hand, level: an.level, auto: st.level === 'auto',
     avg: an.summary.avg, best: an.summary.best, scores: an.summary.scores, n: an.swings.length,
     conf: an.quality.conf, hasVideo: st.blob.size <= MAX_SAVE, live: !!st.causal,
     checks: an.summary.per.map((p) => ({ key: p.key, short: p.short, avg: p.avg })),
@@ -239,7 +252,7 @@ async function startLive() {
     const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: st.target ? 5e6 : 2.5e6 } : undefined);
     rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
     rec.start(1000);
-    st.live = { stream, fr: newFrames(), t0: performance.now(), lastT: -1, lastAn: 0, gap: 300, saidTI: -1, mirror: st.selfie, an: null, rec, chunks, lock: null };
+    st.live = { stream, fr: newFrames(), t0: performance.now(), lastT: -1, lastAn: 0, gap: 300, saidTI: -1, mirror: st.selfie, level: liveLevel(), an: null, rec, chunks, lock: null };
     // 화면이 꺼지면 분석도 멈추므로 촬영 중에는 화면을 켜 둔다
     if (navigator.wakeLock) navigator.wakeLock.request('screen').then((l) => { if (st.live) st.live.lock = l; else l.release(); }, () => {});
     if (st.voice) speak('코치를 시작합니다. 준비되면 치세요.');
@@ -258,7 +271,7 @@ function liveTick() {
     L.fr.t.push(t); L.fr.lm.push(r ? r.lm : null); L.fr.w.push(r ? r.w : null);
   }
   if (!L.an || now - L.lastAn > L.gap) {
-    L.an = analyze(L.fr, { stroke: st.stroke, hand: st.hand, level: st.level, neutral: 'auto', live: true, causal: true });
+    L.an = analyze(L.fr, { stroke: st.stroke, hand: st.hand, level: L.level, neutral: 'auto', live: true, causal: true });
     L.lastAn = now; L.gap = Math.max(300, (performance.now() - now) * 8); // 오래 찍어 계산이 무거워지면 간격을 늘린다
     sayNewSwing(L, t);
   }
@@ -294,7 +307,7 @@ async function stopLive(keep) {
   if (st.voice) { if (keep && L.an && L.an.swings.length) speak(closingLine(L.an)); else hush(); }
   if (!keep || L.fr.t.length < 10) { st.mode = st.an ? 'review' : 'idle'; ui(); return; }
   const stamp = new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
-  await loadVideo(new Blob(L.chunks, { type: L.rec.mimeType || 'video/webm' }), `실시간 촬영 ${stamp}`, { frames: L.fr, live: true });
+  await loadVideo(new Blob(L.chunks, { type: L.rec.mimeType || 'video/webm' }), `실시간 촬영 ${stamp}`, { frames: L.fr, live: true, rung: st.level === 'auto' ? L.level : null });
 }
 
 // ───────── 화면 그리기 ─────────
@@ -407,6 +420,21 @@ function renderResult() {
       <p><b>내 값</b> ${x.mine}<br><b>견줄 값</b> ${x.ref}</p>${x.found ? `<p>${x.why}</p><ul>${x.drills.map((d) => `<li>${d}</li>`).join('')}</ul>` : ''}</div>`).join('')}
     <p class="note" style="margin-top:10px">${MISTAKE_NOTE}</p></div>`;
   const lv = LEVELS[an.level];
+  // 단계 사다리 카드
+  const ld = an.ladder;
+  const ro = (name) => name + ((name.charCodeAt(name.length - 1) - 0xac00) % 28 ? '으로' : '로'); // 받침에 따라 '으로/로'
+  const ladderHtml = (() => {
+    const idx = LADDER.indexOf(an.level), top = idx === LADDER.length - 1;
+    const chips = LADDER.map((k, i) => `<span class="rung ${ld && (i < ld.idx || (i === ld.idx && ld.cleared)) ? 'done' : i === idx ? 'now' : ''}">${LEVELS[k].name}</span>`).join('<i class="rung-arrow">›</i>');
+    const stat = ld ? ld.stat : ladderStat(an);
+    let msg;
+    if (!ld) msg = `기준을 <b>${ro(lv.name)}</b> 고정했습니다. 위쪽 '기준'을 <b>단계 자동</b>으로 두면 내 단계의 바로 윗 단계 기준으로 채점합니다.`;
+    else if (!Number.isFinite(stat)) msg = `스윙이 3개 이상이면 단계를 판정합니다. 지금은 <b>${lv.name}</b> 기준으로 채점했습니다.`;
+    else if (ld.cleared && top) msg = `가장 높은 <b>선수</b> 기준까지 넘겼습니다(스윙 점수의 가운데 값 ${stat}점).`;
+    else if (ld.cleared) msg = `<b>${lv.name}</b> 기준을 넘겼습니다(가운데 값 ${stat}점 · 통과선 ${PASS}점). ${ld.locked && an.swings.length < 5 ? `스윙 5개 이상으로 한 번 더 넘기면 <b>${LEVELS[LADDER[idx + 1]].name}</b> 기준으로 올라갑니다.` : `다음 촬영부터 <b>${LEVELS[LADDER[idx + 1]].name}</b> 기준으로 봅니다.`}`;
+    else msg = `${ld.below ? `<b>${LEVELS[ld.below].name}</b> 단계를 넘겼고, ` : ''}지금은 <b>${lv.name}</b> 기준으로 채점합니다. 스윙 점수의 가운데 값이 <b>${stat}점</b>이고, <b>${PASS}점</b>을 넘기면 ${top ? '사다리를 다 오른 것입니다' : `<b>${LEVELS[LADDER[idx + 1]].name}</b> 기준으로 올라갑니다`}.${sm.weakest && sm.weakest.avg < 0.9 ? ` 가장 모자란 항목은 <b>${sm.weakest.short}</b>(달성 ${pctTxt(sm.weakest.avg)})입니다.` : ''}`;
+    return `<div class="card"><h3>내 단계</h3><div class="rungs">${chips}</div><p class="sub" style="margin:12px 0 0">${msg}</p><p class="sub" style="margin:8px 0 0">단계는 지금 재는 자세 항목(어깨 회전·꼬임·팔꿈치·속도·피니시)만으로 가립니다. 초보에서 중급까지는 잘 갈리지만 윗 단계일수록 구분이 무뎌지고, 실제 경기 수준(NTRP)과 같지는 않습니다.</p></div>`;
+  })();
   const stdTable = (key, list) => {
     const c2 = STROKES[key], b2 = BASIS[key][an.level], std2 = STANDARDS[key][an.level];
     const col = b2.kind === 'measured' ? 'var(--good, #3ddc97)' : 'var(--gold)';
@@ -428,6 +456,7 @@ function renderResult() {
     <div class="kpi"><small>찾은 스윙</small><b>${an.swings.length}<em>개</em></b></div>
     <div class="kpi"><small>촬영 신뢰도</small><b>${Math.round(q.conf * 100)}<em>%</em></b></div>
   </div>
+  ${ladderHtml}
   <div class="card"><h3>스윙별 채점</h3><p class="sub">${mixed ? `포핸드 ${an.swings.length - nBack}개 · 백핸드 ${nBack}개로 가렸습니다. 각 스윙은 자기 동작의 기준으로 채점합니다. ` : ''}줄을 누르면 그 스윙으로 이동합니다.${an.swings.some((s) => s.checks.some((c) => c.hidden)) ? ' <b style="color:var(--text)">가려짐</b>은 그 순간 관절이 몸에 가려 안 보인 항목으로, 점수에서 뺐습니다.' : ''} 초록 80% 이상 · 노랑 50% 이상 · 빨강 그 아래.</p>
     <div class="tbl-wrap"><table><thead><tr><th>스윙</th>${head}<th>점수</th></tr></thead><tbody id="swingRows">${rows}</tbody></table></div></div>
   ${stdHtml}
@@ -607,7 +636,7 @@ $('tab-history').addEventListener('click', async (e) => {
   st.stroke = meta.stroke; st.hand = meta.hand;
   setSeg($('strokeSeg'), st.stroke); setSeg($('handSeg'), st.hand);
   setTab('result');
-  await loadVideo(data.blob, meta.name, { frames: unpackFrames(data.frames), id: meta.id, date: meta.date, brightness: data.brightness, live: !!meta.live });
+  await loadVideo(data.blob, meta.name, { frames: unpackFrames(data.frames), id: meta.id, date: meta.date, brightness: data.brightness, live: !!meta.live, rung: meta.live && meta.auto && LEVELS[meta.level] ? meta.level : null });
   renderHistory();
 });
 
@@ -793,8 +822,8 @@ function setTab(v) {
 seg($('tabs'), setTab);
 seg($('strokeSeg'), (v) => { st.stroke = v; if (st.mode === 'review') reanalyze(); renderHistory(); });
 seg($('handSeg'), (v) => { st.hand = v; if (st.mode === 'review') reanalyze(); });
-seg($('levelSeg'), (v) => { st.level = v; localStorage.setItem('swingscan.level', v); if (st.mode === 'review') reanalyze(); });
-setSeg($('levelSeg'), st.level);
+$('selLevel').value = st.level;
+$('selLevel').addEventListener('change', (e) => { st.level = e.target.value; localStorage.setItem('swingscan.level', st.level); if (st.mode === 'review') reanalyze(); });
 seg($('rateSeg'), (v) => { vid.playbackRate = Number(v); });
 seg($('toolSeg'), (v) => {
   st.tool = v; st.pending = null;

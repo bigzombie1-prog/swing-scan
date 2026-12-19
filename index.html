@@ -24,9 +24,7 @@
     <div class="seg" id="handSeg" role="group" aria-label="주로 쓰는 손">
       <button data-v="R" class="on">오른손</button><button data-v="L">왼손</button>
     </div>
-    <div class="seg" id="levelSeg" role="group" aria-label="채점 기준">
-      <button data-v="adv" class="on">상급자</button><button data-v="coach">코치</button><button data-v="pro">선수</button>
-    </div>
+    <label class="mini" title="자동: 내 단계의 바로 윗 단계 기준으로 채점합니다">기준 <select id="selLevel" aria-label="채점 기준"><option value="auto">단계 자동</option><option value="intro">입문</option><option value="nov">초급</option><option value="mid">중급</option><option value="adv">상급자</option><option value="coach">코치</option><option value="pro">선수</option></select></label>
   </div>
   <div class="acts">
     <button class="btn primary" id="btnFile">영상 올리기</button>

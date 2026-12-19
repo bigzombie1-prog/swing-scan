@@ -2,6 +2,7 @@
 // 브라우저에 들어 있는 음성 합성을 쓰므로 인터넷이 없어도 되고, 소리는 기기 밖으로 나가지 않는다.
 
 import { STROKES } from './strokes.js';
+import { LEVELS } from './standards.js';
 
 const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
 export const voiceSupported = !!synth && typeof SpeechSynthesisUtterance !== 'undefined';
@@ -55,5 +56,5 @@ export function coachLine(s, prev, an) {
 export function closingLine(an) {
   if (!an || !an.summary || !an.swings.length) return '수고했어요.';
   const hw = an.summary.homework && an.summary.homework[0];
-  return `수고했어요. ${an.swings.length}개 평균 ${an.summary.avg}점.${hw ? ' 다음엔 ' + plain(hw) + '.' : ''}`;
+  return `수고했어요. ${an.swings.length}개, ${LEVELS[an.level] ? LEVELS[an.level].name + ' 기준 ' : ''}평균 ${an.summary.avg}점.${hw ? ' 다음엔 ' + plain(hw) + '.' : ''}`;
 }

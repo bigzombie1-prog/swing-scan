@@ -1,6 +1,6 @@
 // 관절 좌표 → 각도·속도 → 스윙 자동 구분 → 채점. 화면과 무관한 순수 계산.
 import { STROKES, GOOD, colorOf, clamp } from './strokes.js';
-import { STANDARDS, LEVELS } from './standards.js';
+import { STANDARDS, LEVELS, LADDER, PASS } from './standards.js';
 import { findMistakes } from './mistakes.js';
 
 const D = 180 / Math.PI;
@@ -393,7 +393,24 @@ function quality(fr, S, extra) {
   return { items, conf, detectRate, vis, body, view: S.neutralAuto ? viewOf(S.neutral) : null };
 }
 
+// 단계 판정에 쓰는 점수: 믿을 만한 스윙 점수들의 가운데 값. 평균은 헛스윙·잡음 한두 개에 크게 끌려 내려가서 쓰지 않는다.
+export function ladderStat(an) {
+  if (!an || an.swings.length < 3) return NaN;
+  const good = an.swings.filter((s) => !s.lowConf), v = (good.length >= 3 ? good : an.swings).map((s) => s.score);
+  return percentile(v, 0.5);
+}
 export function analyze(fr, opts = {}) {
+  // 단계 자동: 평균 PASS점을 넘긴 단계의 바로 윗 단계(= 아직 못 넘은 가장 낮은 단계) 기준으로 채점한다.
+  // rungHint(지난번 단계)부터 위아래로 찾아 계산 횟수를 줄인다.
+  if (opts.level === 'auto') {
+    const at = (i) => analyze(fr, { ...opts, level: LADDER[i] });
+    const ok = (a) => ladderStat(a) >= PASS;
+    let i = Math.max(0, Math.min(LADDER.length - 1, opts.rungHint ?? 0)), an = at(i);
+    if (ok(an)) while (i < LADDER.length - 1) { i++; an = at(i); if (!ok(an)) break; }
+    else while (i > 0) { const lower = at(i - 1); if (ok(lower)) break; i--; an = lower; }
+    an.ladder = { auto: true, idx: i, rung: LADDER[i], below: i > 0 ? LADDER[i - 1] : null, stat: ladderStat(an), cleared: ok(an) };
+    return an;
+  }
   const cfg = STROKES[opts.stroke || 'forehand'];
   const hand = opts.hand || 'R';
   // 'auto': 어느 쪽에서 찍었든 준비 자세로 서 있던 방향을 0°로 삼는다 (정면·옆·뒤·비스듬히 모두)
