@@ -77,6 +77,9 @@ th:first-child, td:first-child { text-align: left; }
 tbody tr { cursor: pointer; }
 tbody tr.on td { background: #14302e; }
 tbody tr:last-child td { border-bottom: 0; }
+table.wrap th, table.wrap td { white-space: normal; text-align: left; vertical-align: top; }
+table.wrap td:first-child { font-weight: 600; }
+.skip { color: var(--muted); font-size: 12px; }
 .good { color: var(--good); } .warn { color: var(--warn); } .bad { color: var(--bad); }
 .dot { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; }
 .dot.good { background: var(--good); } .dot.warn { background: var(--warn); } .dot.bad { background: var(--bad); }

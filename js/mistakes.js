@@ -7,7 +7,7 @@ const mean = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : NaN);
 
 const armOnly = (swings) => {
   // 150°를 넘는 값은 카메라 방향 탓에 잘못 잰 것으로 보고 뺀다 (선수도 상위 10%가 133°)
-  const t = swings.map((s) => s.take).filter((v) => fin(v) && v <= 150);
+  const t = swings.filter((s) => !(s.vis && s.vis.turn < 0.5)).map((s) => s.take).filter((v) => fin(v) && v <= 150);
   const low = t.filter((v) => v < 95).length;
   return {
     key: 'armOnly', title: '몸을 안 돌리고 팔로만 친다',
@@ -19,7 +19,8 @@ const armOnly = (swings) => {
     tip: '팔보다 어깨를 먼저 · 반대쪽 어깨가 턱 밑에 오게',
   };
 };
-const finishCut = (swings) => {
+const finishCut = (all) => {
+  const swings = all.filter((s) => !(s.vis && s.vis.finish < 0.5)); // 손이 가려져 피니시를 못 본 스윙은 세지 않는다
   const done = swings.filter((s) => s.finish >= 1).length, rate = done / swings.length;
   return {
     key: 'finishCut', title: '치고 나서 스윙을 끊는다',

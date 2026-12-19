@@ -43,8 +43,8 @@ export function coachLine(s, prev, an) {
   if (s.stroke !== 'serve' && an.cfg.key !== 'serve' && Number.isFinite(s.take) && s.take < 35) return null;
   const mixed = !!an.cfg.mixed, cfg = mixed ? STROKES[s.stroke] : an.cfg;
   const head = `${mixed && NAME[s.stroke] ? NAME[s.stroke] + ' ' : ''}${s.score}점.`;
-  const weak = s.checks.filter((c) => c.score < 0.8 && c.key !== 'speed').sort((x, y) => (1 - y.score) * y.weight - (1 - x.score) * x.weight)[0];
-  if (!weak) return s.checks.some((c) => c.key === 'speed' && c.score < 0.8) ? `${head} 자세 좋아요. 끝까지 더 빠르게.` : `${head} 좋아요, 그대로.`;
+  const weak = s.checks.filter((c) => !c.hidden && c.score < 0.8 && c.key !== 'speed').sort((x, y) => (1 - y.score) * y.weight - (1 - x.score) * x.weight)[0];
+  if (!weak) return s.checks.some((c) => c.key === 'speed' && !c.hidden && c.score < 0.8) ? `${head} 자세 좋아요. 끝까지 더 빠르게.` : `${head} 좋아요, 그대로.`;
   const before = prev ? prev.checks.find((c) => c.key === weak.key) : null;
   if (before && before.score < 0.8 && weak.score > before.score + 0.1) return `${head} 좋아지고 있어요. ${weak.short || '그 부분'} 조금만 더.`;
   const def = cfg.checks.find((c) => c.key === weak.key);

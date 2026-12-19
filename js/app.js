@@ -391,6 +391,15 @@ function renderResult() {
   const drills = (sm.weak.length ? sm.weak : []).map((p) => `<div class="drill"><h4><span class="dot ${p.avg >= 0.8 ? 'good' : p.avg >= 0.5 ? 'warn' : 'bad'}"></span>${p.label} · 달성 ${pctTxt(p.avg)}</h4><p>${p.cause}</p><ul>${p.drills
     .map((d) => `<li>${d}</li>`).join('')}</ul></div>`).join('') || '<p class="sub">모든 항목이 90% 이상입니다. 지금 자세를 반복해 굳히세요.</p>';
   const mk = sm.mistakes || [], mkFound = mk.filter((x) => x.found).length;
+  // 풋워크·준비 측정 카드 (채점에는 넣지 않는다)
+  const ft = an.summary.foot;
+  const footHtml = !ft ? '' : `<div class="card"><h3>풋워크·준비 측정 <span class="badge" style="margin-left:6px">채점 제외</span></h3><p class="sub">다리가 보인 스윙 ${ft.n}개의 임팩트 순간을 잰 값입니다. 공개 영상 13편에서 이 값들은 수준에 따라 뚜렷하게 갈리지 않아 아직 점수에는 넣지 않습니다.</p>
+    <div class="tbl-wrap"><table class="wrap"><thead><tr><th>항목</th><th>내 값</th><th>참고 (같은 방식으로 잰 값)</th></tr></thead><tbody style="cursor:default">
+    <tr><td>스탠스</td><td>오픈 ${ft.open} · 세미오픈 ${ft.semi} · 뉴트럴·클로즈 ${ft.closed}</td><td>선수 연습: 오픈 14 · 세미오픈 37 · 뉴트럴·클로즈 42</td></tr>
+    <tr><td>발 너비 (어깨 너비의 몇 배)</td><td>${ft.width.toFixed(2)}배</td><td>선수 1.0~1.8배 · 초보자 0.9~1.8배</td></tr>
+    <tr><td>무릎 굽힘 (임팩트 전 가장 굽힌 각도)</td><td>${Math.round(ft.knee)}°</td><td>코치 111° · 선수 117~137° · 초보자 120~144°</td></tr>
+    <tr><td>준비 시간 (어깨를 다 돌린 뒤 임팩트까지)</td><td>${ft.lead.toFixed(2)}초</td><td>선수 0.3~0.6초 · 초보자 0.3~0.8초</td></tr>
+    </tbody></table></div><p class="sub" style="margin:10px 0 0">스탠스는 두 발을 이은 선이 준비 자세에서 얼마나 돌았는지로 가립니다(30° 미만 오픈, 60° 이상 뉴트럴·클로즈). 카메라 한 대의 깊이 추정이라 어림값입니다. 스플릿 스텝은 판정이 아직 믿을 만하지 않아 넣지 않았습니다.</p></div>`;
   const mkHtml = !mk.length ? '' : `<div class="card"><h3>초보자가 흔히 하는 실수 점검</h3><p class="sub">${mkFound ? `${mk.length}가지 중 <b class="bad">${mkFound}가지</b>가 보입니다. 이것부터 고치면 점수가 가장 빨리 오릅니다.` : `${mk.length}가지 모두 보이지 않습니다.`}</p>${mk
     .map((x) => `<div class="drill mk"><h4><span class="dot ${x.found === null ? 'warn' : x.found ? 'bad' : 'good'}"></span>${x.title}<span class="badge ${x.found === null ? '' : x.found ? 'bad' : 'good'}">${x.found === null ? '판정 보류' : x.found ? '보임' : '괜찮음'}</span></h4>
       <p><b>내 값</b> ${x.mine}<br><b>견줄 값</b> ${x.ref}</p>${x.found ? `<p>${x.why}</p><ul>${x.drills.map((d) => `<li>${d}</li>`).join('')}</ul>` : ''}</div>`).join('')}
@@ -399,7 +408,7 @@ function renderResult() {
   const stdTable = (key, list) => {
     const c2 = STROKES[key], b2 = BASIS[key][an.level], std2 = STANDARDS[key][an.level];
     const col = b2.kind === 'measured' ? 'var(--good, #3ddc97)' : 'var(--gold)';
-    const avgOf = (i) => (list.length ? list.reduce((a, s) => a + s.checks[i].score, 0) / list.length : NaN);
+    const avgOf = (i) => { const v = list.filter((s) => !s.checks[i].hidden); return v.length ? v.reduce((a, s) => a + s.checks[i].score, 0) / v.length : NaN; };
     return `<p class="sub" style="margin:10px 0 6px">${mixed ? `<b style="color:var(--text)">${c2.name} ${list.length}개</b> · ` : ''}<span class="badge" style="border-color:${col};color:${col};margin-left:0">${BASIS_NAME[b2.kind]}</span> ${b2.text}</p>
     <div class="tbl-wrap"><table><thead><tr><th>항목</th><th>만점 구간</th><th>내 평균 달성</th></tr></thead><tbody style="cursor:default">${c2.checks
       .map((c, i) => { const a = avgOf(i); return `<tr><td>${c.label(an.hand)}</td><td>${c.goal(std2)}</td><td class="${a >= 0.8 ? 'good' : a >= 0.5 ? 'warn' : 'bad'}">${pctTxt(a)}</td></tr>`; }).join('')}</tbody></table></div>`;
@@ -417,10 +426,11 @@ function renderResult() {
     <div class="kpi"><small>찾은 스윙</small><b>${an.swings.length}<em>개</em></b></div>
     <div class="kpi"><small>촬영 신뢰도</small><b>${Math.round(q.conf * 100)}<em>%</em></b></div>
   </div>
-  <div class="card"><h3>스윙별 채점</h3><p class="sub">${mixed ? `포핸드 ${an.swings.length - nBack}개 · 백핸드 ${nBack}개로 가렸습니다. 각 스윙은 자기 동작의 기준으로 채점합니다. ` : ''}줄을 누르면 그 스윙으로 이동합니다. 초록 80% 이상 · 노랑 50% 이상 · 빨강 그 아래.</p>
+  <div class="card"><h3>스윙별 채점</h3><p class="sub">${mixed ? `포핸드 ${an.swings.length - nBack}개 · 백핸드 ${nBack}개로 가렸습니다. 각 스윙은 자기 동작의 기준으로 채점합니다. ` : ''}줄을 누르면 그 스윙으로 이동합니다.${an.swings.some((s) => s.checks.some((c) => c.hidden)) ? ' <b style="color:var(--text)">가려짐</b>은 그 순간 관절이 몸에 가려 안 보인 항목으로, 점수에서 뺐습니다.' : ''} 초록 80% 이상 · 노랑 50% 이상 · 빨강 그 아래.</p>
     <div class="tbl-wrap"><table><thead><tr><th>스윙</th>${head}<th>점수</th></tr></thead><tbody id="swingRows">${rows}</tbody></table></div></div>
   ${stdHtml}
   ${mkHtml}
+  ${footHtml}
   <div class="card"><h3>원인과 훈련 추천</h3><p class="sub">점수를 가장 많이 깎은 항목부터 고칩니다.</p>${drills}</div>
   <div class="card"><h3>힘 전달 순서 · ${sel.n}회차</h3><p class="sub">좋은 스윙은 골반 → 어깨 → 팔꿈치 → 손목 순서로 속도가 최고에 이릅니다. 전체 ${an.swings.length}개 중 ${sm.chainOk}개가 이 순서였습니다.</p>
     ${chainSvg(sel)}

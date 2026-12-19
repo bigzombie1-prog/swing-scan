@@ -162,6 +162,8 @@ function buildSeries(fr, hand, sign, neutral = 0) {
   const handSign = (R ? 1 : -1) * sign;
 
   const rotS = arr(n), rotH = arr(n), elbow = arr(n), knee = arr(n), tilt = arr(n), wristH = arr(n), vis = arr(n);
+  // 항목별 '보임' 점수: 그 항목을 재는 데 쓰는 관절 중 가장 안 보이는 것 (몸에 가려지면 낮아진다)
+  const vWrist = arr(n), vArm = arr(n), vTorso = arr(n), vLegs = arr(n);
   const wr = [arr(n), arr(n), arr(n)], el = [arr(n), arr(n), arr(n)];
   for (let i = 0; i < n; i++) {
     const w = fr.w[i], lm = fr.lm[i];
@@ -176,6 +178,9 @@ function buildSeries(fr, hand, sign, neutral = 0) {
     wristH[i] = w[0 * 3 + 1] - w[dW * 3 + 1];
     for (let k = 0; k < 3; k++) { wr[k][i] = w[dW * 3 + k]; el[k][i] = w[dE * 3 + k]; }
     vis[i] = (lm[dS * 4 + 3] + lm[nS * 4 + 3] + lm[dH * 4 + 3] + lm[nH * 4 + 3] + lm[dE * 4 + 3] + lm[dW * 4 + 3]) / 6;
+    vWrist[i] = lm[dW * 4 + 3]; vArm[i] = Math.min(lm[dS * 4 + 3], lm[dE * 4 + 3], lm[dW * 4 + 3]);
+    vTorso[i] = Math.min(lm[11 * 4 + 3], lm[12 * 4 + 3], lm[23 * 4 + 3], lm[24 * 4 + 3]);
+    vLegs[i] = Math.min(lm[25 * 4 + 3], lm[26 * 4 + 3], lm[27 * 4 + 3], lm[28 * 4 + 3]);
   }
   const gap = Math.max(2, Math.round(fps * 0.3));
   const prep = (a, sec) => smooth(fillGaps(a, gap), fps * sec);
@@ -185,6 +190,7 @@ function buildSeries(fr, hand, sign, neutral = 0) {
     turnH: prep(rotH, 0.06).map((v) => v * handSign),
     elbow: prep(elbow, 0.03), knee: prep(knee, 0.04), tilt: prep(tilt, 0.05), wristH: prep(wristH, 0.03), vis,
     ids: { dS, nS, dE, dW, dH, nH },
+    vWrist, vArm, vTorso, vLegs, nAt,
   };
   const wrS = wr.map((a) => prep(a, 0.05)), elS = el.map((a) => prep(a, 0.05));
   S.speed = pointSpeed(wrS, t, fps);
@@ -262,6 +268,28 @@ function measureSwing(fr, S, cfg, iI) {
     s.elbowImpact = S.elbow[iI];
   }
   s.iT = iT; s.tTake = t[iT];
+  // 항목별로 그 순간 관절이 보였는가 (0~1, 구간 중앙값). 0.5 미만이면 그 항목은 채점하지 않는다.
+  const visOf = (arr, ta, tb) => { const [v0, v1] = range(t, ta, tb); const v = []; for (let i = v0; i <= v1; i++) if (Number.isFinite(arr[i])) v.push(arr[i]); return v.length ? percentile(v, 0.5) : 0; };
+  s.vis = cfg.key === 'serve'
+    ? { tilt: visOf(S.vTorso, s.tTake - 0.07, s.tTake + 0.07), knee: visOf(S.vLegs, tI - 0.8, tI - 0.1), elbow: visOf(S.vArm, tI - 0.05, tI + 0.05), speed: visOf(S.vWrist, tI - 0.08, tI + 0.08) }
+    : { turn: visOf(S.vTorso, s.tTake - 0.07, s.tTake + 0.07), elbow: visOf(S.vArm, tI - 0.05, tI + 0.05), speed: visOf(S.vWrist, tI - 0.08, tI + 0.08) };
+  if (cfg.key !== 'serve') {
+    s.vis.twist = s.vis.turn;
+    // 풋워크·준비 측정 (채점에는 넣지 않는다)
+    const w = fr.w[iI];
+    if (w) {
+      const [k0, k1] = range(t, tI - 0.6, tI);
+      const ik = argBest(S.knee, k0, k1, -1);
+      let i80 = iT;
+      const [l0] = range(t, tI - 2.5, tI);
+      for (let i = iT; i >= l0; i--) { if (!(S.turnS[i] >= s.take * 0.8)) break; i80 = i; }
+      // 발 선이 준비 자세 방향에서 돈 각도: 0° = 두 발이 옆으로 나란히(오픈), 90° = 앞뒤로(클로즈)
+      const raw = Math.atan2(w[28 * 3 + 2] - w[27 * 3 + 2], w[27 * 3] - w[28 * 3]) * D;
+      let st = Math.abs(((((raw - S.nAt(iI) + 180) % 360) + 360) % 360) - 180);
+      if (st > 90) st = 180 - st;
+      s.foot = { width: dist(w, 27, 28) / (dist(w, 11, 12) || NaN), knee: ik >= 0 ? S.knee[ik] : NaN, lead: tI - t[i80], stance: st, vis: visOf(S.vLegs, tI - 0.1, tI + 0.1) };
+    }
+  }
   // 준비가 끝나는 때: 테이크백 정점 이전에 손이 움직이기 시작한 순간
   const [p0] = range(t, tI - 1.8, tI);
   let iP = iT;
@@ -292,6 +320,8 @@ function measureSwing(fr, S, cfg, iI) {
     if (v > fin) fin = v;
   }
   s.finish = fin;
+  // 피니시까지 갔으면 본 것이고, 못 간 것으로 나왔을 때만 손이 가려져 있었는지 따진다
+  s.vis.finish = fin >= 1 ? 1 : visOf(S.vWrist, tI + 0.06, tI + 0.6);
   s.tScore = Math.min(tI + 0.55, t[S.n - 1]);
 
   // 힘 전달 순서: 임팩트 전 각 부위 속도가 최고가 되는 시각 (임팩트 기준 ms, 음수 = 먼저)
@@ -441,25 +471,30 @@ export function analyze(fr, opts = {}) {
     s.tScore = Math.min(s.tScore, s.t1 - 0.02);
     let total = 0, wsum = 0;
     const cfgK = mixed ? STROKES[s.stroke] : cfg, stdK = mixed ? STANDARDS[s.stroke][level] : std;
+    // 몸에 가려 안 보인 항목은 채점에서 뺀다. 다만 보인 항목의 배점이 40점에 못 미치면 빼지 않고 '신뢰도 낮음'으로 표시한다.
+    const HID = 0.5;
+    const seenW = cfgK.checks.reduce((a, c) => a + ((s.vis[c.key] ?? 1) >= HID ? c.weight : 0), 0);
+    s.blind = seenW < 40;
     s.checks = cfgK.checks.map((c) => {
       const value = c.value(s), score = c.score(value, stdK);
-      total += score * c.weight; wsum += c.weight;
+      const hidden = !s.blind && (s.vis[c.key] ?? 1) < HID;
+      if (!hidden) { total += score * c.weight; wsum += c.weight; }
       const at = c.reveal === 'take' ? Math.max(s.tTake, s.tI - 0.12) : c.reveal === 'impact' ? s.tI + 0.04 : s.tScore;
-      return { key: c.key, label: c.label(hand), short: c.short, value, text: c.text(value), score, color: colorOf(score), at, weight: c.weight };
+      return { key: c.key, label: c.label(hand), short: c.short, value, text: hidden ? '가려짐' : c.text(value), score, hidden, color: hidden ? 'skip' : colorOf(score), at, weight: c.weight };
     });
     s.score = Math.round((total / wsum) * 100);
     // 가장 손해가 큰 항목으로 한 줄 코칭
     let worst = null, loss = 0;
     s.checks.forEach((c, i) => {
       const l = (1 - c.score) * c.weight;
-      if (c.score < GOOD && l > loss) { loss = l; worst = i; }
+      if (!c.hidden && c.score < GOOD && l > loss) { loss = l; worst = i; }
     });
     if (worst === null) s.tip = { text: '좋아요 · 이 스윙 느낌 그대로', color: 'good', key: null };
     else {
       const c = cfgK.checks[worst];
       s.tip = { text: c.tip(s, hand), color: s.checks[worst].color === 'bad' && s.score < 80 ? 'bad' : 'warn', key: c.key };
     }
-    s.lowConf = s.conf < 0.6;
+    s.lowConf = s.conf < 0.6 || s.blind;
   });
   out.swings = swings;
   out.quality = quality(fr, S, opts);
@@ -475,8 +510,9 @@ function summarize(an) {
   const bestIdx = scores.indexOf(Math.max(...scores));
   const per = cfg.checks.map((c, i) => ({
     key: c.key, short: c.short, label: c.label(hand), cause: c.cause, drills: c.drills,
-    avg: mean(swings.map((s) => s.checks[i].score)),
-    loss: mean(swings.map((s) => (1 - s.checks[i].score) * c.weight)),
+    avg: mean(swings.filter((s) => !s.checks[i].hidden).map((s) => s.checks[i].score)),
+    loss: mean(swings.filter((s) => !s.checks[i].hidden).map((s) => (1 - s.checks[i].score) * c.weight)) || 0,
+    hidden: swings.filter((s) => s.checks[i].hidden).length,
     tip: c.tip(swings[bestIdx], hand),
   }));
   const ranked = [...per].sort((a, b) => b.loss - a.loss);
@@ -498,7 +534,11 @@ function summarize(an) {
   if (!weak.length && !found.length) homework.unshift('큰 약점 없음 · 지금 자세로 반복해 굳히기');
   if (homework.length < 3) homework.splice(homework.length - 1, 0, `가장 좋았던 ${bestIdx + 1}회차 느낌으로 10개 반복`);
   const chainOk = swings.filter((s) => s.chainOk).length;
-  return { avg, best: scores[bestIdx], bestIdx, scores, per, ranked, weak, weakest: ranked[0], homework: [...new Set(homework)].slice(0, 3), speedCv: cv, chainOk, mistakes };
+  // 풋워크·준비 측정 요약: 다리가 보인 스윙만
+  const F = swings.map((s) => s.foot).filter((f) => f && f.vis >= 0.5 && Number.isFinite(f.width));
+  const md = (k) => percentile(F.map((f) => f[k]), 0.5);
+  const foot = F.length ? { n: F.length, width: md('width'), knee: md('knee'), lead: md('lead'), open: F.filter((f) => f.stance < 30).length, semi: F.filter((f) => f.stance >= 30 && f.stance < 60).length, closed: F.filter((f) => f.stance >= 60).length } : null;
+  return { foot, avg, best: scores[bestIdx], bestIdx, scores, per, ranked, weak, weakest: ranked[0], homework: [...new Set(homework)].slice(0, 3), speedCv: cv, chainOk, mistakes };
 }
 
 // 화면 표시용: 시각 t에서의 스윙·단계
