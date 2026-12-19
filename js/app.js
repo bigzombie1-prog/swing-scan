@@ -7,6 +7,7 @@ import { LEVELS, SOURCES, BASIS, BASIS_NAME, STANDARDS } from './standards.js';
 import { MISTAKE_NOTE } from './mistakes.js';
 import { openDecoder } from './decode.js';
 import { speak, hush, coachLine, closingLine, voiceSupported, spoken } from './coach.js';
+import { installHtml } from './pwa.js';
 
 const $ = (id) => document.getElementById(id);
 const cv = $('cv'), ctx = cv.getContext('2d');
@@ -373,7 +374,7 @@ const GUIDE = `<div class="card"><h3>이렇게 찍으면 정확합니다</h3><p 
 
 function renderResult() {
   const el = $('tab-result'), an = st.an;
-  if (!an) { el.innerHTML = GUIDE; return; }
+  if (!an) { el.innerHTML = installHtml() + GUIDE; return; }
   const q = an.quality;
   const qHtml = `<div class="card"><h3>촬영 품질 · 신뢰도 ${pctTxt(q.conf)}</h3><p class="sub">아래 항목이 좋을수록 수치가 믿을 만합니다.</p>${q.items
     .map((i) => `<div class="q"><i class="${i.ok}">${i.ok === 'good' ? '✓' : '!'}</i><b>${i.title}</b><span>${esc(i.detail)}</span></div>`).join('')}</div>`;

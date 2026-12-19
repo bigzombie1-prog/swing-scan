@@ -129,3 +129,6 @@ svg text { font-family: inherit; }
   .kpis { grid-template-columns: 1fr 1fr; }
 }
 @media (prefers-reduced-motion: reduce) { .btn { transition: none; } }
+.card.install { border-color: var(--gold); }
+.card.install .btn { margin-top: 10px; }
+.card.install p:last-child { margin-bottom: 0; }
