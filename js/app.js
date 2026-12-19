@@ -1,0 +1,843 @@
+import { initPose, detect, newStream } from './pose.js';
+import { analyze, newFrames, packFrames, unpackFrames, stateAt } from './metrics.js';
+import { STROKES } from './strokes.js';
+import { drawScan, drawResult, drawIdle, drawProgress, drawVideo } from './render.js';
+import * as store from './store.js';
+import { LEVELS, SOURCES, BASIS, BASIS_NAME, STANDARDS } from './standards.js';
+import { MISTAKE_NOTE } from './mistakes.js';
+import { openDecoder } from './decode.js';
+import { speak, hush, coachLine, closingLine, voiceSupported, spoken } from './coach.js';
+
+const $ = (id) => document.getElementById(id);
+const cv = $('cv'), ctx = cv.getContext('2d');
+const dcv = $('draw'), dctx = dcv.getContext('2d');
+const vid = $('vid'), cam = $('cam');
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const once = (el, ev, errEv) => new Promise((res, rej) => {
+  el.addEventListener(ev, res, { once: true });
+  if (errEv) el.addEventListener(errEv, () => rej(new Error('영상을 열 수 없습니다. 다른 형식(mp4)으로 시도해 주세요.')), { once: true });
+});
+const MAX_SAVE = 300 * 1024 * 1024;
+async function hiddenVideo(src) {
+  const v = document.createElement('video');
+  v.muted = true; v.playsInline = true; v.preload = 'auto'; v.className = 'hid';
+  document.body.appendChild(v);
+  const ready = once(v, 'loadeddata', 'error');
+  v.src = src;
+  await ready;
+  await fixDuration(v);
+  return v;
+}
+
+const st = {
+  stroke: 'auto', hand: 'R', level: LEVELS[localStorage.getItem('swingscan.level')] ? localStorage.getItem('swingscan.level') : 'adv', mode: 'idle', tab: 'result', token: 0,
+  fr: null, an: null, blob: null, url: null, name: '', sessionId: null, date: null, brightness: NaN,
+  showResult: false, skeleton: true, exporting: false, progress: 0, busyLabel: '', sel: 0,
+  target: 6, voice: voiceSupported && localStorage.getItem('swingscan.voice') !== '0', coachLog: spoken, live: null, tool: null, shapes: [], pending: null, sessions: [],
+};
+window.__app = st;
+
+let toastTimer = 0;
+function toast(msg, ms = 3200) {
+  const t = $('toast');
+  t.textContent = msg; t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, ms);
+}
+function seg(el, cb, toggle = false) {
+  el.addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    const was = b.classList.contains('on');
+    el.querySelectorAll('button').forEach((x) => x.classList.remove('on'));
+    if (!(toggle && was)) b.classList.add('on');
+    cb(toggle && was ? null : b.dataset.v);
+  });
+}
+function setSeg(el, v) { el.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x.dataset.v === String(v))); }
+
+function seekTo(v, t) {
+  return new Promise((res) => {
+    let done = false;
+    const fin = () => { if (!done) { done = true; v.removeEventListener('seeked', fin); res(); } };
+    v.addEventListener('seeked', fin);
+    setTimeout(fin, 2500);
+    v.currentTime = t;
+  });
+}
+async function fixDuration(v) {
+  if (Number.isFinite(v.duration)) return;
+  // 브라우저에서 바로 녹화한 영상은 길이 정보가 없어 한 번 끝까지 보내 길이를 알아낸다
+  const p = once(v, 'durationchange');
+  v.currentTime = 1e101;
+  await Promise.race([p, sleep(3000)]);
+  await seekTo(v, 0);
+}
+
+// ───────── 영상 불러오기와 분석 ─────────
+const lumCv = document.createElement('canvas');
+lumCv.width = 32; lumCv.height = 32;
+const lumCtx = lumCv.getContext('2d', { willReadFrequently: true });
+function luma(v) {
+  try {
+    lumCtx.drawImage(v, 0, 0, 32, 32);
+    const d = lumCtx.getImageData(0, 0, 32, 32).data;
+    let s = 0;
+    for (let i = 0; i < d.length; i += 4) s += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    return s / (d.length / 4);
+  } catch (e) { return NaN; }
+}
+
+async function loadVideo(blob, name, opts = {}) {
+  if (st.live) await stopLive(false);
+  const token = ++st.token;
+  try {
+    vid.pause();
+    st.mode = 'analyzing'; st.progress = 0; st.busyLabel = '영상 여는 중'; st.showResult = false; ui();
+    if (st.url) URL.revokeObjectURL(st.url);
+    st.blob = blob; st.url = URL.createObjectURL(blob); st.name = name;
+    const meta = once(vid, 'loadedmetadata', 'error');
+    vid.src = st.url;
+    await meta;
+    await fixDuration(vid);
+    let fr = opts.frames, bright = opts.brightness ?? NaN;
+    if (!fr) {
+      st.busyLabel = '자세 인식 엔진 준비 중';
+      await initPose('full');
+      newStream();
+      fr = newFrames();
+      const dur = vid.duration, step = dur > 120 ? 1 / 15 : 1 / 30;
+      const lums = [];
+      st.busyLabel = '스윙 분석 중';
+      // 빠른 길: 영상을 직접 풀어 순서대로 받는다. 안 되면 아래의 한 장씩 찾아가는 방식으로 돌아간다.
+      let fast = false;
+      const t0 = performance.now();
+      try {
+        const dec = await openDecoder(blob);
+        if (Math.abs(dec.width - vid.videoWidth) > 2 || Math.abs(dec.height - vid.videoHeight) > 2) throw new Error('크기 불일치');
+        let k = 0;
+        for await (const f of dec.frames(step)) {
+          if (token !== st.token) return;
+          if (f.t >= dur - 0.01) break;
+          const r = detect(f.img, f.t * 1000);
+          fr.t.push(f.t); fr.lm.push(r ? r.lm : null); fr.w.push(r ? r.w : null);
+          if (k % 15 === 0) lums.push(luma(f.img));
+          st.progress = f.t / dur;
+          if (++k % 6 === 0) await sleep(0);
+        }
+        fast = fr.t.length > 0;
+      } catch (e) {
+        console.warn('빠른 분석을 쓸 수 없어 기본 방식으로 바꿉니다', e);
+        fr = newFrames(); lums.length = 0; newStream();
+      }
+      if (!fast) for (let t = 0, k = 0; t < dur - 0.01; t += step, k++) {
+        if (token !== st.token) return;
+        await seekTo(vid, t);
+        const r = detect(vid, t * 1000);
+        fr.t.push(t); fr.lm.push(r ? r.lm : null); fr.w.push(r ? r.w : null);
+        if (k % 15 === 0) lums.push(luma(vid));
+        st.progress = t / dur;
+      }
+      st.perf = { fast, analyzeMs: Math.round(performance.now() - t0), frames: fr.t.length };
+      const ok = lums.filter(Number.isFinite);
+      bright = ok.length ? ok.reduce((a, b) => a + b, 0) / ok.length : NaN;
+    }
+    if (token !== st.token) return;
+    st.fr = fr; st.brightness = bright; st.causal = !!opts.live;
+    st.sessionId = opts.id || Date.now(); st.date = opts.date || Date.now();
+    st.shapes = []; redrawShapes();
+    reanalyze(false);
+    st.mode = 'review';
+    await seekTo(vid, 0);
+    ui();
+    if (!opts.id) await save();
+    vid.playbackRate = Number($('rateSeg').querySelector('.on')?.dataset.v || 1);
+    vid.play().catch(() => {});
+  } catch (e) {
+    if (token !== st.token) return;
+    console.error(e);
+    st.mode = st.an ? 'review' : 'idle'; ui();
+    toast(e.message || '분석 중 문제가 생겼습니다');
+  }
+}
+
+function reanalyze(doSave = true) {
+  if (!st.fr) return;
+  st.an = analyze(st.fr, { stroke: st.stroke, hand: st.hand, level: st.level, neutral: 'auto', brightness: st.brightness, causal: st.causal });
+  st.sel = st.an.summary ? st.an.summary.bestIdx : 0;
+  // 동작·손 설정이 영상과 안 맞아 보이면 더 잘 맞는 설정을 알려 준다 (서브는 구조가 달라 견주지 않는다)
+  st.suggest = null;
+  if (st.stroke !== 'serve') {
+    const base = st.an.summary ? st.an.summary.avg : 0;
+    const mixedNow = st.stroke === 'auto';
+    for (const stroke of mixedNow ? ['auto'] : ['forehand', 'backhand']) for (const hand of ['R', 'L']) {
+      if (stroke === st.stroke && hand === st.hand) continue;
+      const a = analyze(st.fr, { stroke, hand, level: st.level, neutral: 'auto', causal: st.causal });
+      if (a.summary && a.summary.avg >= base + (mixedNow ? 10 : 15) && a.swings.length >= Math.max(2, st.an.swings.length * 0.4) && (!st.suggest || a.summary.avg > st.suggest.avg)) st.suggest = { stroke, hand, avg: a.summary.avg };
+    }
+  }
+  // 포핸드·백핸드 한쪽으로만 보고 있는데 섞인 영상이면 '자동'을 권한다
+  if (!st.suggest && (st.stroke === 'forehand' || st.stroke === 'backhand')) {
+    const a = analyze(st.fr, { stroke: 'auto', hand: st.hand, level: st.level, neutral: 'auto', causal: st.causal });
+    const other = a.swings.filter((s) => s.stroke !== st.stroke && s.strokeSure).length;
+    if (a.summary && other >= 2 && a.swings.length >= st.an.swings.length + 2) st.suggest = { stroke: 'auto', hand: st.hand, avg: a.summary.avg, mixed: true, n: a.swings.length, other };
+  }
+  renderResult(); renderChips(); dropCmp(st.sessionId); cmp.val = { A: '', B: '' }; renderCompare();
+  if (doSave) save();
+}
+
+async function save() {
+  const an = st.an;
+  if (!an || !an.summary || !st.blob) return;
+  const meta = {
+    id: st.sessionId, date: st.date, name: st.name, stroke: st.stroke, hand: st.hand, level: st.level,
+    avg: an.summary.avg, best: an.summary.best, scores: an.summary.scores, n: an.swings.length,
+    conf: an.quality.conf, hasVideo: st.blob.size <= MAX_SAVE, live: !!st.causal,
+    checks: an.summary.per.map((p) => ({ key: p.key, short: p.short, avg: p.avg })),
+  };
+  try {
+    await store.saveSession(meta, { blob: meta.hasVideo ? st.blob : null, frames: packFrames(st.fr), brightness: st.brightness });
+    navigator.storage?.persist?.();
+  } catch (e) {
+    try {
+      meta.hasVideo = false;
+      await store.saveSession(meta, { blob: null, frames: packFrames(st.fr), brightness: st.brightness });
+      toast('저장 공간이 부족해 점수만 기록했습니다');
+    } catch (e2) { toast('기록을 저장하지 못했습니다'); }
+  }
+  await refreshSessions();
+}
+async function refreshSessions() {
+  try { st.sessions = await store.listSessions(); } catch (e) { st.sessions = []; }
+  renderHistory(); renderCompare();
+}
+
+// ───────── 실시간 카메라 ─────────
+async function startLive() {
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }, audio: false,
+    });
+  } catch (e) {
+    toast(e && e.name === 'NotAllowedError' ? '카메라 사용이 허용되지 않았습니다. 주소창의 카메라 권한을 확인해 주세요.'
+      : e && e.name === 'NotFoundError' ? '연결된 카메라가 없습니다.' : '카메라를 열 수 없습니다.', 5000);
+    return;
+  }
+  st.token++;
+  vid.pause();
+  try {
+    cam.srcObject = stream;
+    await cam.play();
+    st.mode = 'analyzing'; st.progress = 0; st.busyLabel = '자세 인식 엔진 준비 중'; ui();
+    await initPose('lite');
+    newStream();
+    const chunks = [];
+    const mime = ['video/mp4;codecs=avc1.42E01E', 'video/webm;codecs=vp9', 'video/webm'].find((m) => MediaRecorder.isTypeSupported(m));
+    const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: st.target ? 5e6 : 2.5e6 } : undefined);
+    rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+    rec.start(1000);
+    st.live = { stream, fr: newFrames(), t0: performance.now(), lastT: -1, lastAn: 0, gap: 300, saidTI: -1, an: null, rec, chunks, lock: null };
+    // 화면이 꺼지면 분석도 멈추므로 촬영 중에는 화면을 켜 둔다
+    if (navigator.wakeLock) navigator.wakeLock.request('screen').then((l) => { if (st.live) st.live.lock = l; else l.release(); }, () => {});
+    if (st.voice) speak('코치를 시작합니다. 준비되면 치세요.');
+    st.mode = 'live'; ui();
+  } catch (e) {
+    stream.getTracks().forEach((t) => t.stop());
+    st.mode = st.an ? 'review' : 'idle'; ui();
+    toast('실시간 분석을 시작하지 못했습니다');
+  }
+}
+function liveTick() {
+  const L = st.live, now = performance.now(), t = (now - L.t0) / 1000;
+  if (cam.readyState >= 2 && cam.currentTime !== L.lastT) {
+    L.lastT = cam.currentTime;
+    const r = detect(cam, now - L.t0);
+    L.fr.t.push(t); L.fr.lm.push(r ? r.lm : null); L.fr.w.push(r ? r.w : null);
+  }
+  if (!L.an || now - L.lastAn > L.gap) {
+    L.an = analyze(L.fr, { stroke: st.stroke, hand: st.hand, level: st.level, neutral: 'auto', live: true, causal: true });
+    L.lastAn = now; L.gap = Math.max(300, (performance.now() - now) * 8); // 오래 찍어 계산이 무거워지면 간격을 늘린다
+    sayNewSwing(L, t);
+  }
+  drawScan(ctx, { an: L.an, fr: L.fr, time: t, source: cam, srcW: cam.videoWidth, srcH: cam.videoHeight, live: true, target: st.target, skeleton: st.skeleton });
+  const sw = L.an.swings;
+  if ((st.target && sw.length >= st.target && t > sw[st.target - 1].tScore + 1.5) || t > (st.target ? 300 : 900)) stopLive(true);
+}
+// 방금 끝난 스윙을 한 번만 말한다. 임팩트 1초 뒤까지 기다려, 준비 동작을 스윙으로 잘못 보고 먼저 말하는 일을 막는다.
+function sayNewSwing(L, t) {
+  if (!st.voice) return;
+  const sw = L.an.swings;
+  let k = -1;
+  for (let i = sw.length - 1; i >= 0; i--) if (t >= Math.max(sw[i].tScore, sw[i].tI + 1.0) && sw[i].tI > L.saidTI + 1.0) { k = i; break; }
+  if (k < 0) return;
+  const s = sw[k];
+  let prev = null;
+  for (let i = k - 1; i >= 0; i--) if (sw[i].stroke === s.stroke) { prev = sw[i]; break; }
+  const line = coachLine(s, prev, L.an);
+  if (!line) return; // 말하지 않기로 한 움직임은 '말한 스윙'으로 치지 않는다 (바로 뒤의 진짜 스윙을 막지 않게)
+  L.saidTI = s.tI;
+  speak(line);
+}
+async function stopLive(keep) {
+  const L = st.live;
+  if (!L) return;
+  st.live = null;
+  st.mode = 'analyzing'; st.busyLabel = '촬영 정리 중'; st.progress = 1; ui();
+  const stopped = once(L.rec, 'stop');
+  try { L.rec.stop(); await Promise.race([stopped, sleep(3000)]); } catch (e) { /* 이미 멈춤 */ }
+  L.stream.getTracks().forEach((t) => t.stop());
+  cam.srcObject = null;
+  if (L.lock) L.lock.release().catch(() => {});
+  if (st.voice) { if (keep && L.an && L.an.swings.length) speak(closingLine(L.an)); else hush(); }
+  if (!keep || L.fr.t.length < 10) { st.mode = st.an ? 'review' : 'idle'; ui(); return; }
+  const stamp = new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+  await loadVideo(new Blob(L.chunks, { type: L.rec.mimeType || 'video/webm' }), `실시간 촬영 ${stamp}`, { frames: L.fr, live: true });
+}
+
+// ───────── 화면 그리기 ─────────
+function loop() {
+  requestAnimationFrame(loop);
+  const cfg = STROKES[st.stroke];
+  if (st.mode === 'idle') {
+    drawIdle(ctx, `${cfg.name} 영상을 올리거나 카메라를 켜세요`, ['전신이 보이게 · 2~4m 거리', cfg.key === 'serve' ? '정면 또는 옆에서 · 밝은 곳' : '정면이나 뒤에서 · 밝은 곳', '같은 동작을 3~10개 연속으로', '영상은 이 기기 밖으로 나가지 않습니다']);
+  } else if (st.mode === 'analyzing') {
+    drawProgress(ctx, st.progress, st.busyLabel);
+    $('busyText').textContent = `${st.busyLabel} ${Math.round(st.progress * 100)}%`;
+  } else if (st.mode === 'live' && st.live) {
+    liveTick();
+  } else if (st.mode === 'review' && st.an) {
+    const t = vid.currentTime;
+    if (!st.exactBusy) drawReview(t);
+    syncTransport(t);
+  }
+  if (st.tab === 'compare') cmpTick();
+}
+let lastChip = -2;
+function syncTransport(t) {
+  const d = vid.duration || 0;
+  if (document.activeElement !== $('scrub')) $('scrub').value = d ? Math.round((t / d) * 1000) : 0;
+  $('time').textContent = `${t.toFixed(1)} / ${d.toFixed(1)}초`;
+  $('btnPlay').textContent = vid.paused ? '▶' : '❚❚';
+  const k = stateAt(st.an, t).k;
+  if (k !== lastChip) {
+    lastChip = k;
+    $('chips').querySelectorAll('.chip').forEach((c, i) => c.classList.toggle('on', i === k));
+  }
+}
+function ui() {
+  const review = st.mode === 'review', busy = st.mode === 'analyzing';
+  $('controls').hidden = !review;
+  $('busy').hidden = !busy;
+  $('btnCancel').hidden = !!st.live || st.busyLabel === '촬영 정리 중';
+  $('btnCam').textContent = st.mode === 'live' ? '촬영 끝내기' : '카메라 실시간';
+  $('btnCam').classList.toggle('danger', st.mode === 'live');
+  $('btnVoice').classList.toggle('on', st.voice); $('btnVoice').textContent = st.voice ? '음성 코치 켬' : '음성 코치 끔'; $('btnVoice').hidden = !voiceSupported;
+  $('btnResult').classList.toggle('on', st.showResult);
+  $('btnExport').disabled = st.exporting || !st.an || !st.an.summary;
+  $('btnPng').disabled = !st.an || !st.an.summary;
+}
+function renderChips() {
+  const an = st.an;
+  $('chips').innerHTML = an ? an.swings.map((s) => `<button class="chip" data-k="${s.n - 1}"><i>${s.n}회${s.stroke ? (s.stroke === 'backhand' ? ' 백' : ' 포') : ''}</i>${s.score}</button>`).join('') : '';
+  lastChip = -2;
+}
+function jumpTo(k, play = true) {
+  const s = st.an && st.an.swings[k];
+  if (!s) return;
+  st.showResult = false; ui();
+  vid.currentTime = Math.max(0, s.tI - 1.0);
+  if (play) vid.play().catch(() => {});
+}
+
+// ───────── 분석 결과 탭 ─────────
+const pctTxt = (v) => `${Math.round(v * 100)}%`;
+function chainSvg(s) {
+  const w = 520, h = 150, x0 = 90, x1 = 500, lo = -450, hi = 60;
+  const X = (ms) => x0 + ((Math.max(lo, Math.min(hi, ms)) - lo) / (hi - lo)) * (x1 - x0);
+  let g = `<line x1="${X(0)}" y1="12" x2="${X(0)}" y2="${h - 24}" stroke="#d9b45a" stroke-width="2" stroke-dasharray="4 4"/><text x="${X(0)}" y="${h - 6}" fill="#d9b45a" font-size="12" text-anchor="middle">임팩트</text>`;
+  [-400, -300, -200, -100].forEach((ms) => { g += `<line x1="${X(ms)}" y1="12" x2="${X(ms)}" y2="${h - 24}" stroke="#1f3f3d"/><text x="${X(ms)}" y="${h - 6}" fill="#8ea3a0" font-size="11" text-anchor="middle">${ms}ms</text>`; });
+  s.chain.forEach((c, i) => {
+    const y = 24 + i * 28, ok = Number.isFinite(c.ms);
+    g += `<text x="8" y="${y + 5}" fill="#f2f4f0" font-size="13">${c.label}</text><line x1="${x0}" y1="${y}" x2="${x1}" y2="${y}" stroke="#15302f" stroke-width="6" stroke-linecap="round"/>`;
+    if (ok) g += `<circle cx="${X(c.ms)}" cy="${y}" r="8" fill="${i === 3 ? '#8fb4ff' : '#d9b45a'}"/>`;
+    if (ok && i < 3 && Number.isFinite(s.chain[i + 1].ms)) g += `<line x1="${X(c.ms)}" y1="${y}" x2="${X(s.chain[i + 1].ms)}" y2="${y + 28}" stroke="rgba(217,180,90,.5)" stroke-width="2"/>`;
+  });
+  return `<svg viewBox="0 0 ${w} ${h}" width="100%" role="img" aria-label="힘 전달 순서 그래프">${g}</svg>`;
+}
+const GUIDE = `<div class="card"><h3>이렇게 찍으면 정확합니다</h3><p class="sub">카메라 1대로 몸의 각도를 추정하기 때문에 촬영 조건이 결과를 좌우합니다.</p>
+<ol class="guide"><li>머리부터 발까지 <b>전신</b>이 화면에 들어오게</li><li>카메라는 허리~가슴 높이, <b>2~4m</b> 거리에 고정</li><li>포핸드·백핸드는 <b>정면</b>에서, 서브는 정면 또는 옆에서</li><li>밝은 곳에서, 뒤에 다른 사람이 지나가지 않게</li><li>같은 동작을 <b>3~10개</b> 연속으로</li></ol></div>
+<div class="card"><h3>무엇을 보여 주나요</h3><p class="sub">스윙을 자동으로 나눠 100점 만점으로 채점하고, 약한 항목의 원인과 연습 방법을 알려 줍니다. 분석한 내용은 이 브라우저에만 저장됩니다.</p></div>`;
+
+function renderResult() {
+  const el = $('tab-result'), an = st.an;
+  if (!an) { el.innerHTML = GUIDE; return; }
+  const q = an.quality;
+  const qHtml = `<div class="card"><h3>촬영 품질 · 신뢰도 ${pctTxt(q.conf)}</h3><p class="sub">아래 항목이 좋을수록 수치가 믿을 만합니다.</p>${q.items
+    .map((i) => `<div class="q"><i class="${i.ok}">${i.ok === 'good' ? '✓' : '!'}</i><b>${i.title}</b><span>${esc(i.detail)}</span></div>`).join('')}</div>`;
+  const sg = st.suggest;
+  const sgHtml = sg ? `<div class="card" style="border-color:var(--warn)"><h3>설정이 영상과 다른 것 같습니다</h3><p class="sub">${sg.mixed ? `이 영상에는 ${st.stroke === 'forehand' ? '백핸드' : '포핸드'}도 ${sg.other}개 섞여 있는 것 같습니다. <b>자동</b>으로 두면 스윙 ${sg.n}개를 각각 가려서 채점합니다.` : `이 영상은 <b>${STROKES[sg.stroke].name} · ${sg.hand === 'R' ? '오른손' : '왼손'}</b>으로 볼 때 훨씬 자연스럽습니다 (평균 ${sg.avg}점).`}</p><button class="btn small" id="btnSuggest">${sg.mixed ? '자동' : `${STROKES[sg.stroke].name} · ${sg.hand === 'R' ? '오른손' : '왼손'}`}으로 바꾸기</button></div>` : '';
+  if (!an.summary) {
+    el.innerHTML = `${sgHtml}<div class="card"><h3>스윙을 찾지 못했습니다</h3><p class="sub">위쪽의 동작 종류(자동·포핸드·백핸드·서브)와 오른손·왼손 설정이 영상과 맞는지 확인해 주세요. 설정을 바꾸면 바로 다시 계산합니다.</p></div>${qHtml}`;
+    return;
+  }
+  const sm = an.summary, cfg = an.cfg, sel = an.swings[st.sel] || an.swings[0];
+  const mixed = !!cfg.mixed, kind = (s) => (s.stroke === 'backhand' ? '백핸드' : '포핸드');
+  const nBack = an.swings.filter((s) => s.stroke === 'backhand').length;
+  const head = (mixed ? '<th>동작</th>' : '') + cfg.checks.map((c) => `<th>${c.short}</th>`).join('');
+  const rows = an.swings.map((s, k) => `<tr data-k="${k}" class="${k === st.sel ? 'on' : ''}"><td>${s.n}회${s.lowConf ? '<span class="badge">신뢰도 낮음</span>' : ''}</td>${mixed ? `<td>${kind(s)}${s.strokeSure ? '' : '<span class="badge">애매함</span>'}</td>` : ''}${s.checks
+    .map((c) => `<td class="${c.color}">${c.text}</td>`).join('')}<td><b>${s.score}</b></td></tr>`).join('');
+  const drills = (sm.weak.length ? sm.weak : []).map((p) => `<div class="drill"><h4><span class="dot ${p.avg >= 0.8 ? 'good' : p.avg >= 0.5 ? 'warn' : 'bad'}"></span>${p.label} · 달성 ${pctTxt(p.avg)}</h4><p>${p.cause}</p><ul>${p.drills
+    .map((d) => `<li>${d}</li>`).join('')}</ul></div>`).join('') || '<p class="sub">모든 항목이 90% 이상입니다. 지금 자세를 반복해 굳히세요.</p>';
+  const mk = sm.mistakes || [], mkFound = mk.filter((x) => x.found).length;
+  const mkHtml = !mk.length ? '' : `<div class="card"><h3>초보자가 흔히 하는 실수 점검</h3><p class="sub">${mkFound ? `${mk.length}가지 중 <b class="bad">${mkFound}가지</b>가 보입니다. 이것부터 고치면 점수가 가장 빨리 오릅니다.` : `${mk.length}가지 모두 보이지 않습니다.`}</p>${mk
+    .map((x) => `<div class="drill mk"><h4><span class="dot ${x.found === null ? 'warn' : x.found ? 'bad' : 'good'}"></span>${x.title}<span class="badge ${x.found === null ? '' : x.found ? 'bad' : 'good'}">${x.found === null ? '판정 보류' : x.found ? '보임' : '괜찮음'}</span></h4>
+      <p><b>내 값</b> ${x.mine}<br><b>견줄 값</b> ${x.ref}</p>${x.found ? `<p>${x.why}</p><ul>${x.drills.map((d) => `<li>${d}</li>`).join('')}</ul>` : ''}</div>`).join('')}
+    <p class="note" style="margin-top:10px">${MISTAKE_NOTE}</p></div>`;
+  const lv = LEVELS[an.level];
+  const stdTable = (key, list) => {
+    const c2 = STROKES[key], b2 = BASIS[key][an.level], std2 = STANDARDS[key][an.level];
+    const col = b2.kind === 'measured' ? 'var(--good, #3ddc97)' : 'var(--gold)';
+    const avgOf = (i) => (list.length ? list.reduce((a, s) => a + s.checks[i].score, 0) / list.length : NaN);
+    return `<p class="sub" style="margin:10px 0 6px">${mixed ? `<b style="color:var(--text)">${c2.name} ${list.length}개</b> · ` : ''}<span class="badge" style="border-color:${col};color:${col};margin-left:0">${BASIS_NAME[b2.kind]}</span> ${b2.text}</p>
+    <div class="tbl-wrap"><table><thead><tr><th>항목</th><th>만점 구간</th><th>내 평균 달성</th></tr></thead><tbody style="cursor:default">${c2.checks
+      .map((c, i) => { const a = avgOf(i); return `<tr><td>${c.label(an.hand)}</td><td>${c.goal(std2)}</td><td class="${a >= 0.8 ? 'good' : a >= 0.5 ? 'warn' : 'bad'}">${pctTxt(a)}</td></tr>`; }).join('')}</tbody></table></div>`;
+  };
+  const stdParts = mixed ? ['forehand', 'backhand'].map((k) => [k, an.swings.filter((s) => s.stroke === k)]).filter((x) => x[1].length) : [[cfg.key, an.swings]];
+  const stdHtml = `<div class="card"><h3>채점 기준 · ${lv.name}</h3><p class="sub" style="margin-bottom:0">${lv.desc} 수준의 만점 구간입니다. 위쪽 '기준'에서 바꾸면 바로 다시 채점합니다.</p>
+    ${stdParts.map(([k, list]) => stdTable(k, list)).join('')}
+    ${SOURCES.length ? `<p class="note" style="margin-top:10px">측정에 쓴 자료: ${SOURCES.map(esc).join(' · ')}</p>` : ''}</div>`;
+  const wrong = [];
+  for (let i = 1; i < sel.chain.length; i++) if (!(sel.chain[i].ms >= sel.chain[i - 1].ms - 40)) wrong.push(`${sel.chain[i].label}이(가) ${sel.chain[i - 1].label}보다 먼저`);
+  el.innerHTML = `${sgHtml}
+  <div class="kpis">
+    <div class="kpi gold"><small>평균 점수</small><b>${sm.avg}<em>점</em></b></div>
+    <div class="kpi"><small>최고 (${sm.bestIdx + 1}회차)</small><b>${sm.best}<em>점</em></b></div>
+    <div class="kpi"><small>찾은 스윙</small><b>${an.swings.length}<em>개</em></b></div>
+    <div class="kpi"><small>촬영 신뢰도</small><b>${Math.round(q.conf * 100)}<em>%</em></b></div>
+  </div>
+  <div class="card"><h3>스윙별 채점</h3><p class="sub">${mixed ? `포핸드 ${an.swings.length - nBack}개 · 백핸드 ${nBack}개로 가렸습니다. 각 스윙은 자기 동작의 기준으로 채점합니다. ` : ''}줄을 누르면 그 스윙으로 이동합니다. 초록 80% 이상 · 노랑 50% 이상 · 빨강 그 아래.</p>
+    <div class="tbl-wrap"><table><thead><tr><th>스윙</th>${head}<th>점수</th></tr></thead><tbody id="swingRows">${rows}</tbody></table></div></div>
+  ${stdHtml}
+  ${mkHtml}
+  <div class="card"><h3>원인과 훈련 추천</h3><p class="sub">점수를 가장 많이 깎은 항목부터 고칩니다.</p>${drills}</div>
+  <div class="card"><h3>힘 전달 순서 · ${sel.n}회차</h3><p class="sub">좋은 스윙은 골반 → 어깨 → 팔꿈치 → 손목 순서로 속도가 최고에 이릅니다. 전체 ${an.swings.length}개 중 ${sm.chainOk}개가 이 순서였습니다.</p>
+    ${chainSvg(sel)}
+    <p class="sub" style="margin:8px 0 0"><b class="${sel.chainOk ? 'good' : 'warn'}">${sel.chainOk ? '아래에서 위로 순서대로 힘이 전달됐습니다.' : `순서가 바뀐 곳: ${wrong.join(', ')}`}</b></p></div>
+  ${qHtml}
+  <p class="note">카메라 1대로 추정한 값입니다. 각도는 ±10° 안팎, 시각은 ±30ms 안팎의 오차가 있을 수 있고, 채점 기준은 공개 영상을 같은 방식으로 재서 잡은 참고 기준입니다. 같은 조건으로 찍어 지난 기록과 견주어 보는 용도로 쓰세요.</p>`;
+}
+$('tab-result').addEventListener('click', (e) => {
+  if (e.target.id === 'btnSuggest' && st.suggest) {
+    st.stroke = st.suggest.stroke; st.hand = st.suggest.hand;
+    setSeg($('strokeSeg'), st.stroke); setSeg($('handSeg'), st.hand);
+    reanalyze(); renderHistory();
+    return;
+  }
+  const tr = e.target.closest('tr[data-k]');
+  if (!tr) return;
+  st.sel = Number(tr.dataset.k);
+  renderResult();
+  jumpTo(st.sel);
+});
+
+// ───────── 나란히 비교 탭 ─────────
+const cmp = { A: null, B: null, cache: new Map(), rate: 0.5, paused: false, busy: false, val: { A: '', B: '' } };
+function dropCmp(sid) {
+  const src = cmp.cache.get(sid);
+  if (!src) return;
+  [src.video, src.video2].forEach((v) => { if (v) { v.pause(); URL.revokeObjectURL(v.src); v.remove(); } });
+  cmp.cache.delete(sid);
+  cmp.A = cmp.B = null;
+}
+async function cmpSource(sid) {
+  if (cmp.cache.has(sid)) return cmp.cache.get(sid);
+  let src;
+  if (sid === st.sessionId && st.blob) src = { blob: st.blob, fr: st.fr, an: st.an };
+  else {
+    const meta = st.sessions.find((m) => m.id === sid), data = await store.loadData(sid);
+    if (!meta || !data || !data.blob) throw new Error('이 기록은 영상이 저장되지 않아 비교할 수 없습니다');
+    const fr = unpackFrames(data.frames);
+    src = { blob: data.blob, fr, an: analyze(fr, { stroke: meta.stroke, hand: meta.hand, level: st.level, neutral: 'auto', brightness: data.brightness, causal: !!meta.live }) };
+  }
+  src.video = await hiddenVideo(URL.createObjectURL(src.blob));
+  cmp.cache.set(sid, src);
+  return src;
+}
+async function setCmp(side, value) {
+  if (!value) { cmp[side] = null; return; }
+  const [sid, k] = value.split(':').map(Number);
+  try {
+    const src = await cmpSource(sid);
+    // 같은 영상을 양쪽에서 쓰면 재생 위치가 겹치므로 영상 요소를 따로 만든다
+    let video = src.video;
+    const other = cmp[side === 'A' ? 'B' : 'A'];
+    if (other && other.video === video) {
+      if (!src.video2) src.video2 = await hiddenVideo(src.video.src);
+      video = src.video2;
+    }
+    cmp[side] = { video, fr: src.fr, an: src.an, sw: src.an.swings[k] };
+    if (!cmp[side].sw) cmp[side] = null;
+  } catch (e) { cmp[side] = null; toast(e.message); }
+  renderCmpTable();
+  restartCmp();
+}
+async function restartCmp() {
+  if (cmp.busy) return;
+  cmp.busy = true;
+  const sides = [cmp.A, cmp.B].filter(Boolean);
+  sides.forEach((s) => s.video.pause());
+  await Promise.all(sides.map((s) => seekTo(s.video, Math.max(0, s.sw.tI - 1.0))));
+  if (!cmp.paused && st.tab === 'compare') sides.forEach((s) => { s.video.playbackRate = cmp.rate; s.video.play().catch(() => {}); });
+  cmp.busy = false;
+}
+function cmpTick() {
+  let again = false;
+  for (const side of ['A', 'B']) {
+    const c = cmp[side], el = $('cmp' + side);
+    if (!el) return;
+    const g = el.getContext('2d');
+    if (!c) { g.fillStyle = '#060d0d'; g.fillRect(0, 0, el.width, el.height); continue; }
+    const t = c.video.currentTime;
+    drawVideo(g, { an: c.an, fr: c.fr, time: t, source: c.video, srcW: c.video.videoWidth, srcH: c.video.videoHeight }, { x: 0, y: 0, w: el.width, h: el.height });
+    const cur = stateAt(c.an, t), S = c.an.S;
+    $('cap' + side).textContent = `${c.sw.n}회차 ${c.sw.score}점 · ` + c.an.cfg.live.map((r) => `${r.label} ${r.text(S, cur.i, cur.phase)}`).join(' · ');
+    if (t >= c.sw.tI + 0.9 || c.video.ended) again = true;
+  }
+  if (again && !cmp.busy && !cmp.paused) restartCmp();
+}
+function cmpOptions() {
+  const fmt = (d) => new Date(d).toLocaleDateString('ko-KR', { month: 'numeric', day: 'numeric' });
+  const groups = [];
+  if (st.an && st.an.summary) groups.push({ id: st.sessionId, label: `지금 영상 · ${STROKES[st.stroke].name}`, scores: st.an.summary.scores });
+  st.sessions.filter((m) => m.id !== st.sessionId && m.hasVideo).forEach((m) => groups.push({ id: m.id, label: `${fmt(m.date)} ${STROKES[m.stroke].name} · ${m.name}`, scores: m.scores }));
+  return groups;
+}
+function renderCompare() {
+  const el = $('tab-compare'), groups = cmpOptions();
+  const total = groups.reduce((a, g) => a + g.scores.length, 0);
+  if (total < 2) {
+    el.innerHTML = `<div class="card"><h3>나란히 비교</h3><p class="sub">스윙이 2개 이상 있어야 비교할 수 있습니다. 영상을 분석하면 가장 좋은 스윙과 가장 아쉬운 스윙을 자동으로 나란히 놓고, 지난 기록의 스윙과도 견줄 수 있습니다.</p></div>`;
+    cmp.A = cmp.B = null;
+    return;
+  }
+  const opts = groups.map((g) => `<optgroup label="${esc(g.label)}">${g.scores.map((sc, k) => `<option value="${g.id}:${k}">${k + 1}회차 · ${sc}점</option>`).join('')}</optgroup>`).join('');
+  el.innerHTML = `<div class="card"><h3>나란히 비교</h3><p class="sub">두 스윙을 임팩트 순간에 맞춰 함께 돌려 봅니다.</p>
+    <div class="cmp-pick"><label>왼쪽<select id="selA">${opts}</select></label><label>오른쪽<select id="selB">${opts}</select></label></div>
+    <div class="cmp-view"><figure><canvas id="cmpA" width="480" height="600"></canvas><figcaption id="capA"></figcaption></figure><figure><canvas id="cmpB" width="480" height="600"></canvas><figcaption id="capB"></figcaption></figure></div>
+    <div class="row wrap" style="margin-top:12px"><div class="seg small" id="cmpRate"><button data-v="0.25">0.25배</button><button data-v="0.5">0.5배</button><button data-v="1">1배</button></div><button class="btn small" id="cmpPause">멈춤</button></div></div>
+    <div class="card"><h3>수치 차이</h3><div class="tbl-wrap" id="cmpTable"></div></div>`;
+  const valid = (v) => !!v && el.querySelector(`#selA option[value="${v}"]`);
+  const g0 = groups[0], best = g0.scores.indexOf(Math.max(...g0.scores)), worst = g0.scores.indexOf(Math.min(...g0.scores));
+  const a = valid(cmp.val.A) ? cmp.val.A : `${g0.id}:${best}`;
+  let b = valid(cmp.val.B) ? cmp.val.B : `${g0.id}:${worst}`;
+  if (a === b) b = `${g0.id}:${(best + 1) % g0.scores.length}`;
+  $('selA').value = a; $('selB').value = b;
+  setSeg($('cmpRate'), cmp.rate);
+  $('cmpPause').textContent = cmp.paused ? '재생' : '멈춤';
+  $('selA').onchange = (e) => { cmp.val.A = e.target.value; setCmp('A', e.target.value); };
+  $('selB').onchange = (e) => { cmp.val.B = e.target.value; setCmp('B', e.target.value); };
+  seg($('cmpRate'), (v) => { cmp.rate = Number(v); [cmp.A, cmp.B].forEach((c) => c && (c.video.playbackRate = cmp.rate)); });
+  $('cmpPause').onclick = () => {
+    cmp.paused = !cmp.paused;
+    $('cmpPause').textContent = cmp.paused ? '재생' : '멈춤';
+    [cmp.A, cmp.B].forEach((c) => c && (cmp.paused ? c.video.pause() : (c.video.playbackRate = cmp.rate, c.video.play().catch(() => {}))));
+  };
+  if (st.tab === 'compare') { cmp.A = cmp.B = null; setCmp('A', a).then(() => setCmp('B', b)); }
+}
+function renderCmpTable() {
+  const el = $('cmpTable');
+  if (!el) return;
+  const { A, B } = cmp;
+  if (!A || !B) { el.innerHTML = '<p class="sub">두 스윙을 고르면 차이를 보여 줍니다.</p>'; return; }
+  const same = A.an.cfg.key === B.an.cfg.key;
+  let rows = `<tr><td>점수</td><td><b>${A.sw.score}</b></td><td><b>${B.sw.score}</b></td></tr>`;
+  if (same) A.sw.checks.forEach((c, i) => { const d = B.sw.checks[i]; rows += `<tr><td>${c.label}</td><td class="${c.color}">${c.text}</td><td class="${d.color}">${d.text}</td></tr>`; });
+  rows += `<tr><td>최고 손목 속도</td><td>${A.sw.peakSpeed.toFixed(1)} m/s</td><td>${B.sw.peakSpeed.toFixed(1)} m/s</td></tr>`;
+  el.innerHTML = `<table><thead><tr><th>항목</th><th>왼쪽</th><th>오른쪽</th></tr></thead><tbody style="cursor:default">${rows}</tbody></table>${same ? '' : '<p class="sub" style="margin-top:8px">동작 종류가 달라 점수와 속도만 견줍니다.</p>'}`;
+}
+
+// ───────── 기록 탭 ─────────
+function trendSvg(list) {
+  const w = 520, h = 140, pts = list.slice().reverse();
+  if (pts.length < 2) return '<p class="sub">같은 동작 기록이 2개 이상 쌓이면 점수 변화 그래프가 나옵니다.</p>';
+  const lo = Math.min(...pts.map((p) => p.avg)) - 5, hi = Math.max(...pts.map((p) => p.avg)) + 5;
+  const X = (i) => 30 + (i / (pts.length - 1)) * (w - 60), Y = (v) => h - 28 - ((v - lo) / (hi - lo)) * (h - 56);
+  const line = pts.map((p, i) => `${X(i)},${Y(p.avg)}`).join(' ');
+  const dots = pts.map((p, i) => `<circle cx="${X(i)}" cy="${Y(p.avg)}" r="5" fill="#d9b45a"/><text x="${X(i)}" y="${Y(p.avg) - 10}" fill="#f2f4f0" font-size="12" text-anchor="middle">${p.avg}</text><text x="${X(i)}" y="${h - 6}" fill="#8ea3a0" font-size="11" text-anchor="middle">${new Date(p.date).toLocaleDateString('ko-KR', { month: 'numeric', day: 'numeric' })}</text>`).join('');
+  return `<svg viewBox="0 0 ${w} ${h}" width="100%" role="img" aria-label="평균 점수 변화"><polyline points="${line}" fill="none" stroke="#d9b45a" stroke-width="2.5"/>${dots}</svg>`;
+}
+function renderHistory() {
+  const el = $('tab-history'), all = st.sessions, cfg = STROKES[st.stroke];
+  if (!all.length) { el.innerHTML = `<div class="card"><h3>기록</h3><p class="sub">분석한 영상은 자동으로 이 브라우저에 기록됩니다. 날짜별 점수 변화를 보고 지난 스윙과 견줄 수 있습니다.</p></div>`; return; }
+  const mine = all.filter((m) => m.stroke === st.stroke);
+  const items = all.map((m) => {
+    const d = new Date(m.date);
+    const bars = m.scores.slice(0, 12).map((s) => `<i style="height:${Math.max(4, ((s - 35) / 65) * 28)}px"></i>`).join('');
+    return `<div class="sess" data-id="${m.id}"><div class="info"><b>${STROKES[m.stroke].name} · ${m.hand === 'R' ? '오른손' : '왼손'} · ${(LEVELS[m.level] || LEVELS.adv).name} 기준${m.id === st.sessionId ? ' <span class="badge" style="border-color:var(--gold);color:var(--gold)">지금</span>' : ''}</b><small>${d.toLocaleDateString('ko-KR')} ${d.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })} · ${esc(m.name)} · 스윙 ${m.n}개${m.hasVideo ? '' : ' · 영상 없음'}</small></div>
+      <div class="spark">${bars}</div><div class="sc">${m.avg}</div>
+      <button class="btn small" data-act="open" ${m.hasVideo ? '' : 'disabled'}>불러오기</button><button class="btn small" data-act="del">삭제</button></div>`;
+  }).join('');
+  el.innerHTML = `<div class="card"><h3>${cfg.name} 평균 점수 변화</h3><p class="sub">위에서 고른 동작의 기록만 모아 보여 줍니다.</p>${trendSvg(mine)}</div><div class="card"><h3>기록 ${all.length}개</h3>${items}</div>`;
+}
+$('tab-history').addEventListener('click', async (e) => {
+  const b = e.target.closest('button[data-act]');
+  if (!b) return;
+  const id = Number(b.closest('.sess').dataset.id), meta = st.sessions.find((m) => m.id === id);
+  if (b.dataset.act === 'del') {
+    if (b.dataset.sure) { await store.deleteSession(id); dropCmp(id); await refreshSessions(); toast('기록을 지웠습니다'); }
+    else { b.dataset.sure = '1'; b.textContent = '정말 삭제'; b.classList.add('danger'); setTimeout(() => { if (b.isConnected) { delete b.dataset.sure; b.textContent = '삭제'; b.classList.remove('danger'); } }, 3000); }
+    return;
+  }
+  const data = await store.loadData(id);
+  if (!data || !data.blob) { toast('이 기록은 영상이 저장되지 않았습니다'); return; }
+  st.stroke = meta.stroke; st.hand = meta.hand;
+  setSeg($('strokeSeg'), st.stroke); setSeg($('handSeg'), st.hand);
+  setTab('result');
+  await loadVideo(data.blob, meta.name, { frames: unpackFrames(data.frames), id: meta.id, date: meta.date, brightness: data.brightness, live: !!meta.live });
+  renderHistory();
+});
+
+// ───────── 그리기 도구 ─────────
+function redrawShapes() {
+  dctx.clearRect(0, 0, 1080, 1920);
+  dctx.lineWidth = 6; dctx.lineCap = 'round'; dctx.lineJoin = 'round'; dctx.strokeStyle = '#ffe08a'; dctx.fillStyle = '#ffe08a';
+  const all = st.pending ? [...st.shapes, st.pending] : st.shapes;
+  for (const s of all) {
+    if (s.pts.length < 1) continue;
+    dctx.beginPath();
+    s.pts.forEach((p, i) => (i ? dctx.lineTo(p[0], p[1]) : dctx.moveTo(p[0], p[1])));
+    dctx.stroke();
+    if (s.type !== 'pen') s.pts.forEach((p) => { dctx.beginPath(); dctx.arc(p[0], p[1], 9, 0, 7); dctx.fill(); });
+    if (s.type === 'angle' && s.pts.length === 3) {
+      const [a, b, c] = s.pts;
+      const d = Math.abs((Math.atan2(a[1] - b[1], a[0] - b[0]) - Math.atan2(c[1] - b[1], c[0] - b[0])) * 180 / Math.PI);
+      const deg = Math.round(d > 180 ? 360 - d : d);
+      dctx.font = '800 44px sans-serif';
+      dctx.lineWidth = 8; dctx.strokeStyle = '#10201f'; dctx.strokeText(`${deg}°`, b[0] + 18, b[1] - 18);
+      dctx.fillText(`${deg}°`, b[0] + 18, b[1] - 18);
+      dctx.lineWidth = 6; dctx.strokeStyle = '#ffe08a';
+    }
+  }
+}
+const pt = (e) => { const r = dcv.getBoundingClientRect(); return [((e.clientX - r.left) / r.width) * 1080, ((e.clientY - r.top) / r.height) * 1920]; };
+dcv.addEventListener('pointerdown', (e) => {
+  if (!st.tool) return;
+  e.preventDefault();
+  const p = pt(e);
+  if (st.tool === 'angle') {
+    if (!st.pending) st.pending = { type: 'angle', pts: [] };
+    st.pending.pts.push(p);
+    if (st.pending.pts.length === 3) { st.shapes.push(st.pending); st.pending = null; }
+  } else {
+    dcv.setPointerCapture(e.pointerId);
+    st.pending = { type: st.tool, pts: st.tool === 'line' ? [p, p] : [p] };
+  }
+  redrawShapes();
+});
+dcv.addEventListener('pointermove', (e) => {
+  if (!st.pending || st.pending.type === 'angle') return;
+  const p = pt(e);
+  if (st.pending.type === 'line') st.pending.pts[1] = p; else st.pending.pts.push(p);
+  redrawShapes();
+});
+const endDraw = () => {
+  if (!st.pending || st.pending.type === 'angle') return;
+  st.shapes.push(st.pending); st.pending = null; redrawShapes();
+};
+dcv.addEventListener('pointerup', endDraw);
+dcv.addEventListener('pointercancel', endDraw);
+
+// ───────── 내보내기 ─────────
+function download(blob, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+const stamp = () => { const d = new Date(), p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}`; };
+function drawReview(t, src) {
+  const n = st.an.swings.length;
+  if (st.showResult) drawResult(ctx, st.an);
+  else {
+    drawScan(ctx, {
+      an: st.an, fr: st.fr, time: t, source: src || vid, srcW: vid.videoWidth, srcH: vid.videoHeight, skeleton: st.skeleton,
+      caption: t < 2.2 && n ? `AI가 ${st.an.cfg.mixed ? '스윙' : STROKES[st.stroke].name} ${n}개를 채점했습니다` : null,
+    });
+  }
+}
+// 한 장면씩 그려 넣는 정확한 내보내기: 기기가 느려도 장면이 빠지지 않는다
+async function exportExact(setHint) {
+  if (!('VideoEncoder' in window)) throw new Error('no webcodecs');
+  const { Muxer, ArrayBufferTarget } = await import('../vendor/mp4-muxer/mp4-muxer.mjs');
+  const fps = 30, enc = { codec: 'avc1.640028', width: 1080, height: 1920, bitrate: 8e6, framerate: fps };
+  if (!(await VideoEncoder.isConfigSupported(enc)).supported) throw new Error('codec');
+  const muxer = new Muxer({ target: new ArrayBufferTarget(), video: { codec: 'avc', width: 1080, height: 1920, frameRate: fps }, fastStart: 'in-memory' });
+  let err = null;
+  const encoder = new VideoEncoder({ output: (c, m) => muxer.addVideoChunk(c, m), error: (e) => { err = e; } });
+  encoder.configure(enc);
+  const nVid = Math.max(1, Math.floor((vid.duration - 0.02) * fps)), total = nVid + Math.round(3.5 * fps);
+  st.exactBusy = true;
+  try {
+    const put = async (i) => {
+      if (err) throw err;
+      const frame = new VideoFrame(cv, { timestamp: Math.round((i * 1e6) / fps), duration: Math.round(1e6 / fps) });
+      encoder.encode(frame, { keyFrame: i % 60 === 0 });
+      frame.close();
+      while (encoder.encodeQueueSize > 4) await sleep(4);
+      if (i % 10 === 0) { setHint(`영상을 만드는 중 ${Math.round((i / total) * 100)}%`); await sleep(0); }
+    };
+    let i = 0;
+    st.showResult = false;
+    // 빠른 길: 영상을 직접 풀어 받은 장면을 30장/초 칸에 맞춰 넣는다
+    try {
+      const dec = await openDecoder(st.blob);
+      if (Math.abs(dec.width - vid.videoWidth) > 2 || Math.abs(dec.height - vid.videoHeight) > 2) throw new Error('크기 불일치');
+      for await (const f of dec.frames(0)) {
+        while (i < nVid && i / fps < f.t + f.dur - 0.002) {
+          drawReview(i / fps, f.img);
+          await put(i++);
+        }
+        if (i >= nVid) break;
+      }
+    } catch (e) {
+      if (i > 0) throw e;
+      console.warn('빠른 내보내기를 쓸 수 없어 기본 방식으로 바꿉니다', e);
+    }
+    st.perfExportFast = i > 0;
+    for (; i < nVid; i++) { await seekTo(vid, i / fps); drawReview(i / fps); await put(i); }
+    st.showResult = true;
+    for (; i < total; i++) { drawReview(0); await put(i); }
+    await encoder.flush();
+    if (err) throw err;
+    muxer.finalize();
+    return { blob: new Blob([muxer.target.buffer], { type: 'video/mp4' }), ext: 'mp4' };
+  } finally {
+    st.exactBusy = false;
+    if (encoder.state !== 'closed') encoder.close();
+  }
+}
+// 재생하면서 그대로 녹화하는 방식 (위 방식을 쓸 수 없는 브라우저용)
+async function exportRealtime() {
+  const mime = ['video/mp4;codecs=avc1.640028', 'video/mp4;codecs=avc1.42E01E', 'video/webm;codecs=vp9', 'video/webm'].find((m) => MediaRecorder.isTypeSupported(m));
+  if (!mime) throw new Error('이 브라우저는 영상 저장을 지원하지 않습니다. 크롬 계열 브라우저에서 열어 주세요.');
+  st.showResult = false; vid.playbackRate = 1;
+  await seekTo(vid, 0);
+  const chunks = [];
+  const rec = new MediaRecorder(cv.captureStream(30), { mimeType: mime, videoBitsPerSecond: 8e6 });
+  rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+  rec.start(500);
+  const ended = once(vid, 'ended');
+  await vid.play();
+  await ended;
+  st.showResult = true;
+  await sleep(3500);
+  const stopped = once(rec, 'stop');
+  rec.stop();
+  await stopped;
+  return { blob: new Blob(chunks, { type: mime.split(';')[0] }), ext: mime.startsWith('video/mp4') ? 'mp4' : 'webm' };
+}
+async function exportVideo() {
+  if (st.exporting || !st.an || !st.an.summary) return;
+  st.exporting = true; ui();
+  const setHint = (t) => { $('exportHint').textContent = t; };
+  setHint('영상을 만드는 중입니다.');
+  vid.pause();
+  try {
+    let out;
+    try { out = await exportExact(setHint); }
+    catch (e) {
+      console.warn('정확한 내보내기를 쓸 수 없어 녹화 방식으로 바꿉니다', e);
+      setHint('영상을 만드는 중입니다. 끝날 때까지 이 탭을 켜 두세요.');
+      out = await exportRealtime();
+    }
+    download(out.blob, `swingscan_${st.stroke}_${stamp()}.${out.ext}`);
+    setHint(`저장했습니다 (${out.ext} 파일, 내려받기 폴더).`);
+  } catch (e) {
+    console.error(e);
+    setHint(e.message && e.message.includes('브라우저') ? e.message : '영상을 만들지 못했습니다.');
+  }
+  setSeg($('rateSeg'), 1); vid.playbackRate = 1;
+  st.showResult = true;
+  st.exporting = false; ui();
+}
+function exportPng() {
+  if (!st.an || !st.an.summary) return;
+  const c = document.createElement('canvas');
+  c.width = 1080; c.height = 1920;
+  drawResult(c.getContext('2d'), st.an);
+  c.toBlob((b) => download(b, `swingscan_${st.stroke}_${stamp()}.png`), 'image/png');
+}
+
+// ───────── 조작 연결 ─────────
+function setTab(v) {
+  st.tab = v;
+  setSeg($('tabs'), v);
+  ['result', 'compare', 'history'].forEach((k) => { $('tab-' + k).hidden = k !== v; });
+  if (v === 'compare') renderCompare();
+  else [cmp.A, cmp.B].forEach((c) => c && c.video.pause());
+}
+seg($('tabs'), setTab);
+seg($('strokeSeg'), (v) => { st.stroke = v; if (st.mode === 'review') reanalyze(); renderHistory(); });
+seg($('handSeg'), (v) => { st.hand = v; if (st.mode === 'review') reanalyze(); });
+seg($('levelSeg'), (v) => { st.level = v; localStorage.setItem('swingscan.level', v); if (st.mode === 'review') reanalyze(); });
+setSeg($('levelSeg'), st.level);
+seg($('rateSeg'), (v) => { vid.playbackRate = Number(v); });
+seg($('toolSeg'), (v) => {
+  st.tool = v; st.pending = null;
+  dcv.classList.toggle('on', !!v);
+  if (v) vid.pause();
+  redrawShapes();
+}, true);
+$('selTarget').addEventListener('change', (e) => { st.target = Number(e.target.value); });
+$('btnVoice').addEventListener('click', () => { st.voice = !st.voice; localStorage.setItem('swingscan.voice', st.voice ? '1' : '0'); if (st.voice) speak('음성 코치를 켰습니다.'); else hush(); ui(); });
+$('btnFile').addEventListener('click', () => $('file').click());
+$('file').addEventListener('change', (e) => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (f) loadVideo(f, f.name);
+});
+$('btnCam').addEventListener('click', () => (st.mode === 'live' ? stopLive(true) : startLive()));
+$('btnCancel').addEventListener('click', () => { st.token++; vid.pause(); st.mode = st.an ? 'review' : 'idle'; ui(); });
+function togglePlay() {
+  if (st.mode !== 'review' || st.exporting) return;
+  if (st.showResult) { st.showResult = false; ui(); vid.currentTime = 0; vid.play().catch(() => {}); return; }
+  if (vid.paused) vid.play().catch(() => {}); else vid.pause();
+}
+function stepFrame(dir) {
+  if (st.mode !== 'review' || st.exporting) return;
+  vid.pause(); st.showResult = false; ui();
+  vid.currentTime = Math.max(0, Math.min((vid.duration || 0) - 0.01, vid.currentTime + dir / 30));
+}
+$('btnPlay').addEventListener('click', togglePlay);
+$('btnPrev').addEventListener('click', () => stepFrame(-1));
+$('btnNext').addEventListener('click', () => stepFrame(1));
+$('scrub').addEventListener('input', (e) => { if (st.exporting) return; st.showResult = false; ui(); vid.currentTime = (Number(e.target.value) / 1000) * (vid.duration || 0); });
+$('chips').addEventListener('click', (e) => { const c = e.target.closest('.chip'); if (c && !st.exporting) jumpTo(Number(c.dataset.k)); });
+$('btnClear').addEventListener('click', () => { st.shapes = []; st.pending = null; redrawShapes(); });
+$('btnSkel').addEventListener('click', (e) => { st.skeleton = !st.skeleton; e.currentTarget.classList.toggle('on', st.skeleton); });
+$('btnResult').addEventListener('click', () => { if (st.exporting) return; st.showResult = !st.showResult; if (st.showResult) vid.pause(); ui(); });
+$('btnExport').addEventListener('click', exportVideo);
+$('btnPng').addEventListener('click', exportPng);
+vid.addEventListener('ended', () => { if (st.mode === 'review' && !st.exactBusy) { st.showResult = true; ui(); } });
+document.addEventListener('keydown', (e) => {
+  if (e.target.closest('input, select, textarea') || st.mode !== 'review') return;
+  if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
+  else if (e.code === 'ArrowLeft') { e.preventDefault(); stepFrame(-1); }
+  else if (e.code === 'ArrowRight') { e.preventDefault(); stepFrame(1); }
+});
+document.addEventListener('dragover', (e) => e.preventDefault());
+document.addEventListener('drop', (e) => {
+  e.preventDefault();
+  const f = [...(e.dataTransfer?.files || [])].find((x) => x.type.startsWith('video/'));
+  if (f) loadVideo(f, f.name); else toast('영상 파일을 놓아 주세요');
+});
+
+renderResult(); renderCompare(); ui();
+refreshSessions();
+requestAnimationFrame(loop);
+
+// 개발 확인용: ?src=영상주소 로 열면 그 영상을 바로 분석한다
+const srcParam = new URLSearchParams(location.search).get('src');
+if (srcParam) fetch(srcParam).then((r) => r.blob()).then((b) => loadVideo(b, srcParam.split('/').pop())).catch(() => toast('영상을 불러오지 못했습니다'));

@@ -1,0 +1,514 @@
+// 관절 좌표 → 각도·속도 → 스윙 자동 구분 → 채점. 화면과 무관한 순수 계산.
+import { STROKES, GOOD, colorOf, clamp } from './strokes.js';
+import { STANDARDS, LEVELS } from './standards.js';
+import { findMistakes } from './mistakes.js';
+
+const D = 180 / Math.PI;
+
+export function newFrames() {
+  return { t: [], lm: [], w: [] };
+}
+
+// 저장용으로 한 덩어리로 묶기 / 풀기
+export function packFrames(fr) {
+  const n = fr.t.length;
+  const t = new Float64Array(fr.t);
+  const lm = new Float32Array(n * 132).fill(NaN);
+  const w = new Float32Array(n * 99).fill(NaN);
+  for (let i = 0; i < n; i++) {
+    if (fr.lm[i]) { lm.set(fr.lm[i], i * 132); w.set(fr.w[i], i * 99); }
+  }
+  return { n, t, lm, w };
+}
+export function unpackFrames(p) {
+  const fr = newFrames();
+  for (let i = 0; i < p.n; i++) {
+    fr.t.push(p.t[i]);
+    if (Number.isNaN(p.lm[i * 132])) { fr.lm.push(null); fr.w.push(null); }
+    else { fr.lm.push(p.lm.slice(i * 132, i * 132 + 132)); fr.w.push(p.w.slice(i * 99, i * 99 + 99)); }
+  }
+  return fr;
+}
+
+const arr = (n) => new Float64Array(n).fill(NaN);
+
+function fillGaps(a, maxGap) {
+  const n = a.length;
+  let last = -1;
+  for (let i = 0; i < n; i++) {
+    if (Number.isNaN(a[i])) continue;
+    if (last >= 0 && i - last > 1 && i - last <= maxGap) {
+      for (let k = last + 1; k < i; k++) a[k] = a[last] + ((a[i] - a[last]) * (k - last)) / (i - last);
+    }
+    last = i;
+  }
+  return a;
+}
+
+function smooth(a, sigma) {
+  if (sigma < 0.3) return a;
+  const n = a.length, r = Math.max(1, Math.ceil(sigma * 2.5)), out = arr(n);
+  const k = [];
+  for (let j = -r; j <= r; j++) k.push(Math.exp(-(j * j) / (2 * sigma * sigma)));
+  for (let i = 0; i < n; i++) {
+    if (Number.isNaN(a[i])) continue;
+    let s = 0, ws = 0;
+    for (let j = -r; j <= r; j++) {
+      const v = a[i + j];
+      if (v === undefined || Number.isNaN(v)) continue;
+      s += v * k[j + r]; ws += k[j + r];
+    }
+    out[i] = s / ws;
+  }
+  return out;
+}
+
+function angle3(w, a, b, c) {
+  const ax = w[a * 3] - w[b * 3], ay = w[a * 3 + 1] - w[b * 3 + 1], az = w[a * 3 + 2] - w[b * 3 + 2];
+  const cx = w[c * 3] - w[b * 3], cy = w[c * 3 + 1] - w[b * 3 + 1], cz = w[c * 3 + 2] - w[b * 3 + 2];
+  const d = (ax * cx + ay * cy + az * cz) / (Math.hypot(ax, ay, az) * Math.hypot(cx, cy, cz) + 1e-9);
+  return Math.acos(clamp(d, -1, 1)) * D;
+}
+
+// 가장 오래 머무는 어깨 방향 = 준비 자세(네트를 보는 방향). 카메라가 정면이면 0°, 뒤에서 찍으면 ±180° 근처.
+export function neutralOf(fr) {
+  const bins = new Float64Array(72);
+  for (const w of fr.w) if (w) { const a = Math.atan2(w[38] - w[35], w[33] - w[36]) * D; bins[Math.floor(((a + 180) % 360) / 5) % 72]++; }
+  let bi = 0, bv = -1;
+  for (let i = 0; i < 72; i++) { let v = 0; for (let j = -2; j <= 2; j++) v += bins[(i + j + 72) % 72]; if (v > bv) { bv = v; bi = i; } }
+  return bi * 5 + 2.5 - 180;
+}
+const wrapDiff = (a) => ((((a + 180) % 360) + 360) % 360) - 180;
+
+// 장면마다 쓸 기준 방향. 보는 시점에 상관없이 재려고, 카메라가 아니라 '그 사람이 준비 자세로 서 있던 방향'을 0°로 삼는다.
+// 영상 전체에서 한 번 구하고, 스윙 앞뒤 몇 초의 준비 자세가 그와 크게 다르면(카메라가 바뀌었거나 자리를 옮겼으면) 그 구간 값을 쓴다.
+export function neutralSeries(fr, win = 5) {
+  const n = fr.t.length, out = new Float32Array(n);
+  const g = neutralOf(fr);
+  out.fill(g);
+  if (n < 60 || fr.t[n - 1] - fr.t[0] < win * 2.5) return { global: g, series: out, shifted: 0 };
+  let shifted = 0, i = 0;
+  for (let c = fr.t[0] + 0.5; c < fr.t[n - 1] + 1; c += 1) {
+    const a = Math.max(0, indexAt(fr.t, c - win)), b = indexAt(fr.t, c + win);
+    let cnt = 0; for (let k = a; k <= b; k++) if (fr.w[k]) cnt++;
+    let v = g;
+    if (cnt >= 60) { const l = neutralOf({ w: fr.w.slice(a, b + 1) }); if (Math.abs(wrapDiff(l - g)) > 25) v = l; }
+    for (; i < n && fr.t[i] < c + 0.5; i++) { out[i] = v; if (v !== g) shifted++; }
+  }
+  return { global: g, series: out, shifted: shifted / n };
+}
+// 기준 방향으로 본 촬영 위치
+export function viewOf(neutral) {
+  const a = Math.abs(neutral);
+  return a <= 30 ? '정면' : a >= 150 ? '뒤' : a >= 60 && a <= 120 ? '옆' : a < 60 ? '비스듬한 앞' : '비스듬한 뒤';
+}
+
+export function indexAt(t, time) {
+  let lo = 0, hi = t.length - 1;
+  if (hi < 0) return -1;
+  while (lo < hi) {
+    const m = (lo + hi + 1) >> 1;
+    if (t[m] <= time) lo = m; else hi = m - 1;
+  }
+  return lo;
+}
+
+function range(t, a, b) {
+  const i0 = Math.max(0, indexAt(t, a)), i1 = Math.max(i0, indexAt(t, b));
+  return [i0, i1];
+}
+function argBest(a, i0, i1, sign = 1) {
+  let bi = -1, bv = -Infinity;
+  for (let i = i0; i <= i1; i++) if (!Number.isNaN(a[i]) && a[i] * sign > bv) { bv = a[i] * sign; bi = i; }
+  return bi;
+}
+function percentile(vals, p) {
+  const v = Array.from(vals).filter(Number.isFinite).sort((x, y) => x - y);
+  if (!v.length) return NaN;
+  return v[Math.min(v.length - 1, Math.floor(p * v.length))];
+}
+const mean = (v) => (v.length ? v.reduce((a, b) => a + b, 0) / v.length : NaN);
+
+function derivative(a, t) {
+  const n = a.length, out = arr(n);
+  for (let i = 1; i < n - 1; i++) {
+    const dt = t[i + 1] - t[i - 1];
+    if (dt > 0 && !Number.isNaN(a[i + 1]) && !Number.isNaN(a[i - 1])) out[i] = (a[i + 1] - a[i - 1]) / dt;
+  }
+  return out;
+}
+
+function pointSpeed(w3, t, fps) {
+  // w3: [x[],y[],z[]] 평활화된 위치 → 속력(m/s)
+  const n = t.length, out = arr(n);
+  for (let i = 1; i < n - 1; i++) {
+    const dt = t[i + 1] - t[i - 1];
+    if (!(dt > 0)) continue;
+    const dx = w3[0][i + 1] - w3[0][i - 1], dy = w3[1][i + 1] - w3[1][i - 1], dz = w3[2][i + 1] - w3[2][i - 1];
+    out[i] = Math.hypot(dx, dy, dz) / dt;
+  }
+  return smooth(out, fps * 0.04);
+}
+
+function buildSeries(fr, hand, sign, neutral = 0) {
+  // neutral: 준비 자세가 카메라 정면에서 벗어난 각도. 빼 주면 비스듬히·뒤에서 찍은 영상도 같은 기준으로 잴 수 있다.
+  const nAt = typeof neutral === 'number' ? () => neutral : (i) => neutral[i];
+  const wrap = (a, i) => ((((a - nAt(i) + 180) % 360) + 360) % 360) - 180;
+  const n = fr.t.length, t = fr.t;
+  const dur = n > 1 ? t[n - 1] - t[0] : 0;
+  const fps = dur > 0 ? (n - 1) / dur : 30;
+  const R = hand === 'R';
+  const dS = R ? 12 : 11, nS = R ? 11 : 12, dE = R ? 14 : 13, dW = R ? 16 : 15, dH = R ? 24 : 23, nH = R ? 23 : 24;
+  const handSign = (R ? 1 : -1) * sign;
+
+  const rotS = arr(n), rotH = arr(n), elbow = arr(n), knee = arr(n), tilt = arr(n), wristH = arr(n), vis = arr(n);
+  const wr = [arr(n), arr(n), arr(n)], el = [arr(n), arr(n), arr(n)];
+  for (let i = 0; i < n; i++) {
+    const w = fr.w[i], lm = fr.lm[i];
+    if (!w) continue;
+    // 정면을 볼 때 0°, 오른쪽 어깨가 카메라에서 멀어지면 +
+    rotS[i] = wrap(Math.atan2(w[12 * 3 + 2] - w[11 * 3 + 2], w[11 * 3] - w[12 * 3]) * D, i);
+    rotH[i] = wrap(Math.atan2(w[24 * 3 + 2] - w[23 * 3 + 2], w[23 * 3] - w[24 * 3]) * D, i);
+    elbow[i] = angle3(w, dS, dE, dW);
+    knee[i] = Math.min(angle3(w, 23, 25, 27), angle3(w, 24, 26, 28));
+    // 치는 쪽 어깨가 반대쪽보다 얼마나 낮은가 (y는 아래로 +)
+    tilt[i] = Math.atan2(w[dS * 3 + 1] - w[nS * 3 + 1], Math.hypot(w[dS * 3] - w[nS * 3], w[dS * 3 + 2] - w[nS * 3 + 2])) * D;
+    wristH[i] = w[0 * 3 + 1] - w[dW * 3 + 1];
+    for (let k = 0; k < 3; k++) { wr[k][i] = w[dW * 3 + k]; el[k][i] = w[dE * 3 + k]; }
+    vis[i] = (lm[dS * 4 + 3] + lm[nS * 4 + 3] + lm[dH * 4 + 3] + lm[nH * 4 + 3] + lm[dE * 4 + 3] + lm[dW * 4 + 3]) / 6;
+  }
+  const gap = Math.max(2, Math.round(fps * 0.3));
+  const prep = (a, sec) => smooth(fillGaps(a, gap), fps * sec);
+  const S = {
+    n, t, fps, dur, hand, handSign,
+    turnS: prep(rotS, 0.05).map((v) => v * handSign),
+    turnH: prep(rotH, 0.06).map((v) => v * handSign),
+    elbow: prep(elbow, 0.03), knee: prep(knee, 0.04), tilt: prep(tilt, 0.05), wristH: prep(wristH, 0.03), vis,
+    ids: { dS, nS, dE, dW, dH, nH },
+  };
+  const wrS = wr.map((a) => prep(a, 0.05)), elS = el.map((a) => prep(a, 0.05));
+  S.speed = pointSpeed(wrS, t, fps);
+  S.elbowSpeed = pointSpeed(elS, t, fps);
+  S.omegaS = smooth(derivative(S.turnS, t), fps * 0.03);
+  S.omegaH = smooth(derivative(S.turnH, t), fps * 0.03);
+  return S;
+}
+
+// 이 스윙이 포핸드인가 백핸드인가. S는 포핸드 기준으로 만든 시계열이어야 한다.
+// 두 가지 단서를 합친다: ① 임팩트 전 몸이 어느 쪽으로 더 감겼나 ② 임팩트 직전 어깨가 어느 쪽으로 도는가(카메라 방향과 무관)
+function classifyGround(fr, S, iI) {
+  const { t } = S, tI = t[iI], { dS, nS, dW } = S.ids;
+  const cl = (v) => Math.max(-1, Math.min(1, v));
+  const [a0, a1] = range(t, tI - 1.2, tI - 0.08);
+  let pos = -Infinity, neg = -Infinity;
+  for (let i = a0; i <= a1; i++) { const v = S.turnS[i]; if (Number.isNaN(v)) continue; if (v > pos) pos = v; if (-v > neg) neg = -v; }
+  const [b0, b1] = range(t, tI - 0.2, tI);
+  let om = 0, oc = 0;
+  for (let i = b0; i <= b1; i++) if (!Number.isNaN(S.omegaS[i])) { om += S.omegaS[i]; oc++; }
+  om = oc ? om / oc : 0;
+  const [c0, c1] = range(t, tI - 0.55, tI - 0.2);
+  let side = 0, sc = 0;
+  for (let i = c0; i <= c1; i++) {
+    const w = fr.w[i];
+    if (!w) continue;
+    const ax = w[dS * 3] - w[nS * 3], az = w[dS * 3 + 2] - w[nS * 3 + 2], al = Math.hypot(ax, az) || 1;
+    const mx = (w[dS * 3] + w[nS * 3]) / 2, mz = (w[dS * 3 + 2] + w[nS * 3 + 2]) / 2;
+    side += ((w[dW * 3] - mx) * ax + (w[dW * 3 + 2] - mz) * az) / al; sc++;
+  }
+  side = sc ? side / sc : 0;
+  const v1 = Number.isFinite(pos) ? cl((pos - neg) / 40) : 0, v2 = cl(-om / 200), v3 = cl((side - 0.05) / 0.15);
+  // ③은 뒤에서 찍은 영상에서 백핸드도 포핸드 쪽으로 나와(선수 영상 백핸드 36개 중 34개) 판정에는 쓰지 않고 기록만 한다
+  const vote = v1 + v2;
+  return { stroke: vote >= 0 ? 'forehand' : 'backhand', vote, cues: [v1, v2, v3], sure: Math.abs(vote) >= 1 };
+}
+
+function findPeaks(v, t, minH, minGap, tailGuard) {
+  const n = v.length, cand = [];
+  const tEnd = t[n - 1] - tailGuard;
+  for (let i = 1; i < n - 1; i++) {
+    if (Number.isNaN(v[i]) || t[i] > tEnd) continue;
+    if (v[i] >= minH && v[i] >= (v[i - 1] || 0) && v[i] > (v[i + 1] || 0)) cand.push(i);
+  }
+  cand.sort((a, b) => v[b] - v[a]);
+  const keep = [];
+  for (const i of cand) if (keep.every((k) => Math.abs(t[k] - t[i]) >= minGap)) keep.push(i);
+  return keep.sort((a, b) => a - b);
+}
+
+function dist(w, a, b) {
+  return Math.hypot(w[a * 3] - w[b * 3], w[a * 3 + 1] - w[b * 3 + 1], w[a * 3 + 2] - w[b * 3 + 2]);
+}
+
+function measureSwing(fr, S, cfg, iI) {
+  const { t } = S, tI = t[iI], { dS, nS, dW, nH } = S.ids;
+  const s = { iI, tI, peakSpeed: S.speed[iI] };
+  const [a0, a1] = range(t, tI - 1.2, tI - 0.08);
+  let iT;
+  if (cfg.key === 'serve') {
+    iT = argBest(S.tilt, a0, a1);
+    if (iT < 0) iT = a0;
+    s.tiltMax = S.tilt[iT];
+    const ik = argBest(S.knee, a0, a1, -1);
+    s.kneeMin = ik >= 0 ? S.knee[ik] : NaN;
+    const [e0, e1] = range(t, tI - 0.07, tI + 0.07);
+    const ie = argBest(S.elbow, e0, e1);
+    s.elbowImpact = ie >= 0 ? S.elbow[ie] : NaN;
+    s.contactH = S.wristH[iI];
+  } else {
+    iT = argBest(S.turnS, a0, a1);
+    if (iT < 0) iT = a0;
+    s.take = S.turnS[iT];
+    s.twist = wrapDiff(S.turnS[iT] - S.turnH[iT]);
+    s.elbowImpact = S.elbow[iI];
+  }
+  s.iT = iT; s.tTake = t[iT];
+  // 준비가 끝나는 때: 테이크백 정점 이전에 손이 움직이기 시작한 순간
+  const [p0] = range(t, tI - 1.8, tI);
+  let iP = iT;
+  for (let i = iT; i >= p0; i--) { iP = i; if (!(S.speed[i] > 0.9)) break; }
+  s.tPrep = Math.min(t[iP], s.tTake);
+
+  // 피니시 판정
+  const [f0, f1] = range(t, tI + 0.06, tI + 0.9);
+  let fin = 0;
+  for (let i = f0; i <= f1; i++) {
+    const w = fr.w[i];
+    if (!w) continue;
+    const sw = dist(w, dS, nS);
+    let v = 0;
+    if (cfg.key === 'forehand') {
+      const up = w[nS * 3 + 1] - w[dW * 3 + 1]; // 손이 반대쪽 어깨보다 얼마나 위인가
+      const near = dist(w, dW, nS);
+      if (up > -0.06 && near < sw * 1.15) v = 1;
+      else if (up > -0.2 && near < sw * 1.6) v = 0.5;
+    } else if (cfg.key === 'backhand') {
+      const up = w[dS * 3 + 1] - w[dW * 3 + 1];
+      if (up > -0.03) v = 1; else if (up > -0.2) v = 0.5;
+    } else {
+      const near = dist(w, dW, nH);
+      const low = w[dW * 3 + 1] - w[dS * 3 + 1]; // 손이 어깨 아래로 내려왔는가
+      if (near < 0.4 && low > 0.25) v = 1; else if (low > 0.2) v = 0.5;
+    }
+    if (v > fin) fin = v;
+  }
+  s.finish = fin;
+  s.tScore = Math.min(tI + 0.55, t[S.n - 1]);
+
+  // 힘 전달 순서: 임팩트 전 각 부위 속도가 최고가 되는 시각 (임팩트 기준 ms, 음수 = 먼저)
+  const [k0, k1] = range(t, tI - 0.6, tI + 0.06);
+  const ms = (i) => (i >= 0 ? Math.round((t[i] - tI) * 1000) : NaN);
+  s.chain = [
+    { key: 'hip', label: '골반', ms: ms(argBest(S.omegaH, k0, k1, -1)) },
+    { key: 'shoulder', label: '어깨', ms: ms(argBest(S.omegaS, k0, k1, -1)) },
+    { key: 'elbow', label: '팔꿈치', ms: ms(argBest(S.elbowSpeed, k0, k1)) },
+    { key: 'wrist', label: '손목', ms: 0 },
+  ];
+  let ordered = true;
+  for (let i = 1; i < s.chain.length; i++) if (!(s.chain[i].ms >= s.chain[i - 1].ms - 40)) ordered = false;
+  s.chainOk = ordered;
+
+  // 신뢰도: 이 스윙 구간에서 관절이 얼마나 또렷하게 잡혔나
+  const [c0, c1] = range(t, tI - 1.0, tI + 0.6);
+  let vs = 0, cnt = 0;
+  for (let i = c0; i <= c1; i++) { cnt++; if (!Number.isNaN(S.vis[i])) vs += S.vis[i]; }
+  s.conf = cnt ? vs / cnt : 0;
+  return s;
+}
+
+function quality(fr, S, extra) {
+  const n = S.n;
+  let det = 0, crop = 0;
+  const heights = [], visAll = [];
+  for (let i = 0; i < n; i++) {
+    const lm = fr.lm[i];
+    if (!lm) continue;
+    det++;
+    visAll.push(S.vis[i]);
+    const top = lm[0 * 4 + 1], bot = Math.max(lm[27 * 4 + 1], lm[28 * 4 + 1]);
+    heights.push(bot - top);
+    if (top < 0.02 || bot > 0.985) crop++;
+  }
+  const detectRate = n ? det / n : 0;
+  const vis = mean(visAll);
+  const body = percentile(heights, 0.5);
+  const cropRate = det ? crop / det : 0;
+  const items = [];
+  const add = (ok, title, detail) => items.push({ ok, title, detail });
+  add(detectRate >= 0.9 ? 'good' : detectRate >= 0.7 ? 'warn' : 'bad', '사람 인식',
+    `전체 장면의 ${Math.round(detectRate * 100)}%에서 몸을 찾았습니다.` + (detectRate < 0.9 ? ' 배경이 복잡하거나 다른 사람이 함께 찍혔는지 확인하세요.' : ''));
+  add(vis >= 0.8 ? 'good' : vis >= 0.6 ? 'warn' : 'bad', '관절 또렷함',
+    `어깨·골반·팔 관절 신뢰도 ${Math.round((vis || 0) * 100)}%.` + (vis < 0.8 ? ' 팔이 몸에 가려지거나 옷과 배경 색이 비슷하면 낮아집니다.' : ''));
+  add(body >= 0.4 && body <= 0.92 ? 'good' : body >= 0.28 ? 'warn' : 'bad', '몸 크기',
+    !Number.isFinite(body) ? '몸 크기를 잴 수 없습니다.'
+      : body < 0.4 ? `몸이 화면 높이의 ${Math.round(body * 100)}%로 작습니다. 2~4m 거리에서 전신이 꽉 차게 찍으세요.`
+      : `몸이 화면 높이의 ${Math.round(body * 100)}%를 차지합니다.`);
+  add(cropRate <= 0.1 ? 'good' : cropRate <= 0.35 ? 'warn' : 'bad', '전신이 화면 안에',
+    cropRate <= 0.1 ? '머리부터 발까지 화면 안에 들어왔습니다.' : `장면의 ${Math.round(cropRate * 100)}%에서 머리나 발이 잘렸습니다. 한 걸음 뒤에서 찍으세요.`);
+  if (S.neutralAuto) {
+    const v = viewOf(S.neutral);
+    add(v === '정면' || v === '뒤' ? 'good' : 'warn', '촬영 방향',
+      `${v}에서 찍은 영상으로 보고, 준비 자세로 서 있던 방향을 기준(0°)으로 회전을 쟀습니다.`
+      + (v === '옆' || v.startsWith('비스듬') ? ' 깊이 방향 오차가 커지는 각도라 어깨·골반 회전 값이 ±15° 안팎 흔들릴 수 있습니다.' : '')
+      + (S.neutralShifted > 0.05 ? ` 영상의 ${Math.round(S.neutralShifted * 100)}%는 서 있는 방향이 달라져 그 구간 기준을 따로 잡았습니다.` : ''));
+  }
+  add(S.fps >= 24 ? 'good' : S.fps >= 15 ? 'warn' : 'bad', '초당 장면 수',
+    `분석 ${S.fps.toFixed(0)}장/초.` + (S.fps < 24 ? ' 빠른 스윙은 손목 속도가 낮게 나올 수 있습니다.' : ''));
+  if (extra && Number.isFinite(extra.brightness)) {
+    const b = extra.brightness;
+    add(b >= 60 && b <= 215 ? 'good' : b >= 40 ? 'warn' : 'bad', '밝기',
+      b < 60 ? '화면이 어둡습니다. 밝은 곳에서 찍으면 관절이 더 정확히 잡힙니다.' : b > 215 ? '화면이 너무 밝습니다(역광·강한 햇빛).' : '밝기가 적당합니다.');
+  }
+  const pts = { good: 1, warn: 0.6, bad: 0.2 };
+  const conf = items.length ? mean(items.map((i) => pts[i.ok])) * clamp(detectRate + 0.1, 0, 1) : 0;
+  return { items, conf, detectRate, vis, body, view: S.neutralAuto ? viewOf(S.neutral) : null };
+}
+
+export function analyze(fr, opts = {}) {
+  const cfg = STROKES[opts.stroke || 'forehand'];
+  const hand = opts.hand || 'R';
+  // 'auto': 어느 쪽에서 찍었든 준비 자세로 서 있던 방향을 0°로 삼는다 (정면·옆·뒤·비스듬히 모두)
+  let neutral = opts.neutral || 0, shifted = 0;
+  const auto = neutral === 'auto';
+  if (auto) {
+    if (fr.t.length < 30) neutral = 0;
+    else { const ns = neutralSeries(fr); neutral = ns.global; shifted = ns.shifted; var nSeries = ns.series; }
+  }
+  const S = buildSeries(fr, hand, cfg.sign, nSeries || neutral);
+  S.neutral = neutral; S.neutralShifted = shifted; S.neutralAuto = auto;
+  const level = LEVELS[opts.level] ? opts.level : 'adv';
+  const mixed = !!cfg.mixed;
+  const std = STANDARDS[mixed ? 'forehand' : cfg.key][level];
+  // 섞인 영상에서는 백핸드용 시계열(회전 부호가 반대)을 하나 더 만든다
+  const SB = mixed ? buildSeries(fr, hand, -1, nSeries || neutral) : null;
+  const out = { cfg, hand, S, level, std, swings: [], summary: null, quality: null };
+  if (S.n < 8) { out.quality = quality(fr, S, opts); return out; }
+
+  // 스윙 후보는 낮은 선으로 넉넉히 잡은 뒤, 각 후보를 앞뒤 12초 안에서 가장 빠른 움직임의 55%와 견준다.
+  // 영상 전체에서 가장 빠른 스윙과 견주면, 긴 연습에서 나중에 세게 치기 시작할 때 앞쪽의 가벼운 스윙이 통째로 빠진다.
+  const top = percentile(S.speed, 0.995);
+  const cand = findPeaks(S.speed, S.t, Math.max(1.3, top * 0.3), 1.0, opts.live ? 0.7 : 0.15);
+  const peaks = cand.filter((i) => {
+    const [w0, w1] = range(S.t, S.t[i] - 12, S.t[i] + 12);
+    return S.speed[i] >= Math.max(1.3, percentile(S.speed.subarray ? S.speed.subarray(w0, w1 + 1) : S.speed.slice(w0, w1 + 1), 0.995) * 0.55);
+  });
+  // 영상이 편집으로 이어 붙은 자리에서는 사람 위치가 한 장면 만에 크게 튀어 가짜 속도 최고점이 생긴다. 그런 최고점은 스윙으로 세지 않는다.
+  const cuts = [];
+  for (let i = 1; i < S.n; i++) {
+    const a = fr.lm[i - 1], b = fr.lm[i], dt = S.t[i] - S.t[i - 1];
+    if (!a || !b || !(dt > 0) || dt > 0.2) continue;
+    const d = Math.hypot((b[92] + b[96] - a[92] - a[96]) / 2, (b[93] + b[97] - a[93] - a[97]) / 2);
+    if (d / dt > 1.8) cuts.push(S.t[i]); // 엉덩이 중심이 1초에 화면 폭의 1.8배 속도로 움직임 = 사람이 낼 수 없는 속도
+  }
+  // 겹쳐 넘어가는 편집(크로스페이드)에서는 사람 인식이 잠깐 끊긴다. 0.15초 넘게 끊긴 자리도 같은 취급을 한다.
+  let last = -1;
+  for (let i = 0; i < S.n; i++) {
+    if (!fr.lm[i]) continue;
+    if (last >= 0 && S.t[i] - S.t[last] >= 0.15) cuts.push((S.t[i] + S.t[last]) / 2);
+    last = i;
+  }
+  out.cuts = cuts;
+  // 인식이 깜빡거리는 자리(앞뒤 0.35초 안에 장면의 15% 이상, 3장 이상을 놓침)도 믿지 않는다
+  const flicker = (i) => {
+    const [a0, a1] = range(S.t, S.t[i] - 0.35, S.t[i] + 0.35);
+    let miss = 0; for (let k = a0; k <= a1; k++) if (!fr.lm[k]) miss++;
+    return miss >= 3 && miss / (a1 - a0 + 1) >= 0.15;
+  };
+  const realPeaks = peaks.filter((i) => !cuts.some((c) => Math.abs(c - S.t[i]) < 0.35) && !flicker(i));
+  out.dropped = peaks.length - realPeaks.length;
+  let swings = realPeaks.map((i) => {
+    if (!mixed) return measureSwing(fr, S, cfg, i);
+    const c = classifyGround(fr, S, i), bh = c.stroke === 'backhand';
+    const s = measureSwing(fr, bh ? SB : S, STROKES[c.stroke], i);
+    s.stroke = c.stroke; s.strokeSure = c.sure; s.cues = c.cues;
+    return s;
+  });
+  // 그라운드 스트로크는 몸통 회전이 거의 없는 손짓을 스윙으로 세지 않는다
+  if (cfg.key !== 'serve') swings = swings.filter((s) => s.take > 12);
+
+  // 속도는 가장 빠른 스윙과 견준다. 실시간 촬영(causal)에서는 "그 스윙까지" 가장 빨랐던 것과 견준다.
+  // 그래야 뒤에 더 빠른 스윙이 나와도, 이미 말해 준 앞 스윙의 점수가 소급해서 깎이지 않는다.
+  const best = Math.max(...swings.map((s) => s.peakSpeed), 0);
+  let run = 0;
+  swings.forEach((s, k) => {
+    s.n = k + 1;
+    run = Math.max(run, s.peakSpeed);
+    const ref = opts.causal ? run : best;
+    s.speedRatio = ref > 0 ? s.peakSpeed / ref : NaN;
+    const prev = swings[k - 1], next = swings[k + 1];
+    s.t0 = prev ? (prev.tI + s.tI) / 2 : S.t[0];
+    s.t1 = next ? (s.tI + next.tI) / 2 : S.t[S.n - 1] + 1e-3;
+    s.tPrep = Math.max(s.tPrep, s.t0);
+    s.tScore = Math.min(s.tScore, s.t1 - 0.02);
+    let total = 0, wsum = 0;
+    const cfgK = mixed ? STROKES[s.stroke] : cfg, stdK = mixed ? STANDARDS[s.stroke][level] : std;
+    s.checks = cfgK.checks.map((c) => {
+      const value = c.value(s), score = c.score(value, stdK);
+      total += score * c.weight; wsum += c.weight;
+      const at = c.reveal === 'take' ? Math.max(s.tTake, s.tI - 0.12) : c.reveal === 'impact' ? s.tI + 0.04 : s.tScore;
+      return { key: c.key, label: c.label(hand), short: c.short, value, text: c.text(value), score, color: colorOf(score), at, weight: c.weight };
+    });
+    s.score = Math.round((total / wsum) * 100);
+    // 가장 손해가 큰 항목으로 한 줄 코칭
+    let worst = null, loss = 0;
+    s.checks.forEach((c, i) => {
+      const l = (1 - c.score) * c.weight;
+      if (c.score < GOOD && l > loss) { loss = l; worst = i; }
+    });
+    if (worst === null) s.tip = { text: '좋아요 · 이 스윙 느낌 그대로', color: 'good', key: null };
+    else {
+      const c = cfgK.checks[worst];
+      s.tip = { text: c.tip(s, hand), color: s.checks[worst].color === 'bad' && s.score < 80 ? 'bad' : 'warn', key: c.key };
+    }
+    s.lowConf = s.conf < 0.6;
+  });
+  out.swings = swings;
+  out.quality = quality(fr, S, opts);
+  out.summary = summarize(out);
+  return out;
+}
+
+function summarize(an) {
+  const { swings, cfg, hand } = an;
+  if (!swings.length) return null;
+  const scores = swings.map((s) => s.score);
+  const avg = Math.round(mean(scores));
+  const bestIdx = scores.indexOf(Math.max(...scores));
+  const per = cfg.checks.map((c, i) => ({
+    key: c.key, short: c.short, label: c.label(hand), cause: c.cause, drills: c.drills,
+    avg: mean(swings.map((s) => s.checks[i].score)),
+    loss: mean(swings.map((s) => (1 - s.checks[i].score) * c.weight)),
+    tip: c.tip(swings[bestIdx], hand),
+  }));
+  const ranked = [...per].sort((a, b) => b.loss - a.loss);
+  const weak = ranked.filter((p) => p.avg < 0.9).slice(0, 2);
+  const homework = weak.map((p) => p.tip);
+  const sp = swings.map((s) => s.peakSpeed);
+  const m = mean(sp), sd = Math.sqrt(mean(sp.map((v) => (v - m) ** 2)));
+  const cv = m > 0 ? sd / m : 0;
+  homework.push(swings.length < 2 ? '같은 동작을 5개 이상 찍어 일관성도 확인하기'
+    : cv < 0.17 ? `${swings.length}개 속도가 고름(±${Math.round(cv * 100)}%) · 지금처럼 유지` : '스윙마다 속도 차이가 커요 · 같은 리듬으로');
+  // 초보자가 흔히 하는 실수가 보이면 그 처방을 숙제 맨 앞에 둔다
+  const mistakes = findMistakes(cfg.key, swings, cv);
+  const found = mistakes.filter((x) => x.found);
+  if (found.some((x) => x.key === 'uneven')) homework.pop();
+  // 같은 내용을 두 번 말하지 않게, 실수 처방이 이미 다루는 항목의 일반 조언은 뺀다
+  const covered = { armOnly: 'turn', finishCut: 'finish', uneven: 'speed', flatShoulder: 'tilt' };
+  for (const x of found) { const p = weak.find((w) => w.key === covered[x.key]); if (p) { const i = homework.indexOf(p.tip); if (i >= 0) homework.splice(i, 1); } }
+  homework.unshift(...found.map((x) => x.tip));
+  if (!weak.length && !found.length) homework.unshift('큰 약점 없음 · 지금 자세로 반복해 굳히기');
+  if (homework.length < 3) homework.splice(homework.length - 1, 0, `가장 좋았던 ${bestIdx + 1}회차 느낌으로 10개 반복`);
+  const chainOk = swings.filter((s) => s.chainOk).length;
+  return { avg, best: scores[bestIdx], bestIdx, scores, per, ranked, weak, weakest: ranked[0], homework: [...new Set(homework)].slice(0, 3), speedCv: cv, chainOk, mistakes };
+}
+
+// 화면 표시용: 시각 t에서의 스윙·단계
+export function stateAt(an, time) {
+  const { swings, S } = an;
+  const i = clamp(indexAt(S.t, time), 0, Math.max(0, S.n - 1));
+  let k = -1;
+  for (let j = 0; j < swings.length; j++) if (time >= swings[j].t0) k = j;
+  const s = k >= 0 ? swings[k] : null;
+  let phase = 0;
+  if (s) phase = time < s.tPrep ? 0 : time < s.tI - 0.07 ? 1 : time < s.tI + 0.13 ? 2 : 3;
+  return { i, k, s, phase, scored: !!s && time >= s.tScore };
+}

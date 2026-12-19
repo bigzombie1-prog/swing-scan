@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b1d1e">
+<title>SWING SCAN · 테니스 스윙 분석</title>
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><b>SWING SCAN</b><span>테니스 스윙 분석</span></div>
+  <div class="opts">
+    <div class="seg" id="strokeSeg" role="group" aria-label="동작 종류">
+      <button data-v="auto" class="on" title="포핸드와 백핸드를 스윙마다 알아서 가립니다">자동</button><button data-v="forehand">포핸드</button><button data-v="backhand">백핸드</button><button data-v="serve">서브</button>
+    </div>
+    <div class="seg" id="handSeg" role="group" aria-label="주로 쓰는 손">
+      <button data-v="R" class="on">오른손</button><button data-v="L">왼손</button>
+    </div>
+    <div class="seg" id="levelSeg" role="group" aria-label="채점 기준">
+      <button data-v="adv" class="on">상급자</button><button data-v="coach">코치</button><button data-v="pro">선수</button>
+    </div>
+  </div>
+  <div class="acts">
+    <button class="btn primary" id="btnFile">영상 올리기</button>
+    <button class="btn" id="btnCam">카메라 실시간</button>
+    <button class="btn toggle" id="btnVoice" title="실시간 촬영 중 스윙이 끝날 때마다 이어폰으로 말해 줍니다">음성 코치 켬</button>
+    <label class="mini">목표 <select id="selTarget"><option value="3">3개</option><option value="6" selected>6개</option><option value="10">10개</option><option value="0">계속</option></select></label>
+  </div>
+  <input type="file" id="file" accept="video/*" hidden>
+</header>
+
+<main>
+  <section class="stage">
+    <div class="phone" id="phone">
+      <canvas id="cv" width="1080" height="1920"></canvas>
+      <canvas id="draw" width="1080" height="1920"></canvas>
+    </div>
+    <div class="controls" id="controls" hidden>
+      <div class="row">
+        <button class="ic" id="btnPrev" title="한 장면 뒤로 (←)">◀</button>
+        <button class="ic big" id="btnPlay" title="재생/멈춤 (스페이스)">▶</button>
+        <button class="ic" id="btnNext" title="한 장면 앞으로 (→)">▶</button>
+        <input type="range" id="scrub" min="0" max="1000" value="0" aria-label="재생 위치">
+        <span class="time" id="time">0.0 / 0.0초</span>
+      </div>
+      <div class="row wrap">
+        <div class="seg small" id="rateSeg" aria-label="재생 속도"><button data-v="0.25">0.25배</button><button data-v="0.5">0.5배</button><button data-v="1" class="on">1배</button></div>
+        <div class="seg small" id="toolSeg" aria-label="그리기 도구"><button data-v="line">선</button><button data-v="angle">각도</button><button data-v="pen">펜</button></div>
+        <button class="btn small" id="btnClear">그림 지우기</button>
+        <button class="btn small toggle on" id="btnSkel">뼈대</button>
+        <button class="btn small toggle" id="btnResult">결과 화면</button>
+      </div>
+      <div class="chips" id="chips"></div>
+      <div class="row wrap">
+        <button class="btn primary" id="btnExport">세로 영상으로 내보내기</button>
+        <button class="btn" id="btnPng">결과 그림 저장</button>
+        <span class="hint" id="exportHint"></span>
+      </div>
+    </div>
+    <div class="controls" id="busy" hidden>
+      <div class="row"><span class="hint" id="busyText">분석 중</span><button class="btn small" id="btnCancel">취소</button></div>
+    </div>
+  </section>
+
+  <aside class="side">
+    <nav class="tabs" id="tabs">
+      <button data-v="result" class="on">분석 결과</button><button data-v="compare">나란히 비교</button><button data-v="history">기록</button>
+    </nav>
+    <div class="tab" id="tab-result"></div>
+    <div class="tab" id="tab-compare" hidden></div>
+    <div class="tab" id="tab-history" hidden></div>
+  </aside>
+</main>
+<div class="toast" id="toast" hidden></div>
+<video id="vid" playsinline muted preload="auto"></video>
+<video id="cam" playsinline muted></video>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
