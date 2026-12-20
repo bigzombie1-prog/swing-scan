@@ -34,7 +34,6 @@ export function hush() { if (voiceSupported) try { synth.cancel(); } catch (e) {
 // 준비 타이밍: 어깨 회전을 거의 끝낸(80%) 때부터 임팩트까지 남은 시간.
 // 공개 영상에서 잰 값은 보통 0.5~0.8초, 아래쪽 10%가 0.25~0.35초였다. 공을 아직 보지 않으므로 "절대 0.3초 미만"이거나
 // "내 평소(그때까지 가운데 값)의 60%에 못 미치면서 0.45초 미만"일 때만 늦었다고 본다.
-const SHOT = { forehand: '포', backhand: '백', serve: '서브' };
 const LATE_ABS = 0.3, LATE_REL = 0.6, LATE_CAP = 0.45;
 export const BOUNCE_U = 0.1, BOUNCE_LATE = 0.1;
 const leadOf = (s) => (s && s.stroke !== 'serve' && !s.lowConf && s.foot && Number.isFinite(s.foot.lead) && !(s.vis && s.vis.turn < 0.5) && !(s.take < 35) ? s.foot.lead : NaN);
@@ -53,7 +52,7 @@ export function prepState(s, an) {
 }
 
 // 스윙 하나에 대한 한마디. prev: 같은 동작의 바로 앞 스윙(없으면 null), an: 그 시점의 분석 결과
-// 다음 공을 치기 전에 다 들을 수 있게 1초 남짓으로 줄인다: "포 80점, 어깨 더 돌려요." 샷 이름은 한 음절(포·백)이나 '서브'로만 말한다.
+// 다음 공을 치기 전에 다 들을 수 있게 1초 남짓으로 줄인다: "80점, 어깨 더 돌려요." 샷 이름(포핸드·백핸드·서브)은 말하지 않는다(2026-12-20 사용자 결정).
 // 자세 항목(어깨 회전·꼬임·팔꿈치·피니시)을 먼저 보고, 자세가 다 좋을 때만 속도를 말한다.
 // 속도 점수는 "그날 가장 빠른 스윙"과 견준 값이라 치는 도중에는 계속 바뀌기 때문이다.
 export function coachLine(s, prev, an) {
@@ -61,7 +60,7 @@ export function coachLine(s, prev, an) {
   // 몸이 거의 돌지 않은 움직임(준비 동작·공 줍기)은 스윙으로 잡혔더라도 말하지 않는다. 측정한 초보자 스윙도 47° 이상은 돌았다.
   if (s.stroke !== 'serve' && an.cfg.key !== 'serve' && Number.isFinite(s.take) && s.take < 35) return null;
   const cfg = an.cfg.mixed ? STROKES[s.stroke] : an.cfg;
-  const head = `${SHOT[an.cfg.mixed ? s.stroke : an.cfg.key] || ''} ${s.score}점`.trim();
+  const head = `${s.score}점`;
   const say = (msg) => `${head}, ${msg}.`;
   // 준비가 늦으면 자세가 함께 무너지므로 준비를 먼저 말한다. 다만 연달아 늦을 때는 두 번째부터 자세 이야기도 번갈아 한다.
   const prep = prepState(s, an), prepPrev = prev ? prepState(prev, an) : null;
