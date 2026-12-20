@@ -52,7 +52,7 @@ function drawPanel(ctx, st) {
   // 섞인 영상에서는 지금 스윙이 포핸드인지 백핸드인지를 제목으로 보여 준다
   T(ctx, cfg.mixed && s && s.stroke ? s.stroke.toUpperCase() : cfg.title, 44, 92, 66, C.text, 800);
   const total = live ? Math.max(target || 0, swings.length) : swings.length;
-  const numTxt = live && !s ? '스윙 대기 중' : live && !target ? `스윙 ${s ? s.n : 0}개째` : `스윙 ${s ? s.n : 0} / ${total}`;
+  const numTxt = live && st.waitBody ? '전신 확인 중' : live && !s ? '스윙 대기 중' : live && !target ? `스윙 ${s ? s.n : 0}개째` : `스윙 ${s ? s.n : 0} / ${total}`;
   T(ctx, `${an.quality && an.quality.view ? `${an.quality.view}에서 촬영` : cfg.camera} · ${numTxt} · ${LEVELS[an.level].name} 기준`, 46, 134, 25, C.muted, 500);
   if (cur.scored) {
     T(ctx, String(s.score), 600, 104, 96, C.gold, 800, 'right');
@@ -148,7 +148,7 @@ function drawPanel(ctx, st) {
     T(ctx, s.tip.text, 318, 664, size, C.ink, 700, 'center');
   } else {
     box(ctx, 44, 620, 548, 70, 10, C.panel);
-    T(ctx, s ? '스윙 분석 중···' : live ? '스윙을 기다리는 중···' : '준비', 318, 664, 24, C.muted, 500, 'center');
+    T(ctx, s ? '스윙 분석 중···' : live && st.waitBody ? '머리부터 발까지 보이게 서 주세요' : live ? '스윙을 기다리는 중···' : '준비', 318, 664, 24, C.muted, 500, 'center');
   }
 
   // 스윙 수치

@@ -466,6 +466,31 @@ export function ladderStat(an) {
   const good = an.swings.filter((s) => !s.lowConf), v = (good.length >= 3 ? good : an.swings).map((s) => s.score);
   return percentile(v, 0.5);
 }
+// 전신이 화면 안에 있는가: 코가 위쪽 끝에 닿지 않고, 두 발목이 아래쪽 끝 안에서 또렷이 보이고, 어깨·엉덩이가 좌우로 잘리지 않음
+export function fullBody(lm) {
+  if (!lm) return false;
+  const x = (k) => lm[k * 4], y = (k) => lm[k * 4 + 1], v = (k) => lm[k * 4 + 3];
+  if (y(0) < 0.02 || y(27) > 0.985 || y(28) > 0.985 || v(27) < 0.5 || v(28) < 0.5) return false;
+  return [11, 12, 23, 24].every((k) => x(k) > 0.01 && x(k) < 0.99);
+}
+// 전신이 0.6초 이어서 보이면 '자리를 잡았다'고 본다(0.2초 안쪽의 끊김은 봐준다). st = { run, last, at }를 장면마다 갱신하고 정해진 시각을 돌려준다.
+export function bodyStep(st, t, lm) {
+  if (st.at !== null && st.at !== undefined) return st.at;
+  if (fullBody(lm)) { if (st.run === undefined || st.run === null) st.run = t; st.last = t; if (t - st.run >= 0.6) st.at = st.run; }
+  else if (st.last === undefined || t - st.last > 0.2) st.run = null;
+  return st.at ?? null;
+}
+export function bodyStart(fr) {
+  const st = { run: null, last: undefined, at: null };
+  let i = 0;
+  for (; i < fr.t.length; i++) if (bodyStep(st, fr.t[i], fr.lm[i]) !== null) break;
+  if (st.at === null) return null;
+  // 불러온 영상: 자리를 잡은 뒤에도 전신이 계속(80% 이상) 보일 때만 '걸어 들어온 영상'으로 본다.
+  // 발이 잘린 채 찍다가 잠깐 전신이 나오는 영상에 이 규칙을 쓰면 진짜 스윙이 빠진다(공개 영상 142편에서 53개, 점수 중앙 76점).
+  let full = 0, n = 0;
+  for (; i < fr.t.length; i++) if (fr.lm[i]) { n++; if (fullBody(fr.lm[i])) full++; }
+  return n && full / n >= 0.8 ? st.at : null;
+}
 export function analyze(fr, opts = {}) {
   // 단계 자동: 평균 PASS점을 넘긴 단계의 바로 윗 단계(= 아직 못 넘은 가장 낮은 단계) 기준으로 채점한다.
   // rungHint(지난번 단계)부터 위아래로 찾아 계산 횟수를 줄인다.
@@ -544,7 +569,14 @@ export function analyze(fr, opts = {}) {
   const fullSpeed = opts.live || opts.causal || Math.max(...cutFree.map((i) => S.speed[i]), 0) >= 3.1;
   const realPeaks = fullSpeed && opts.gate !== false ? cutFree.filter((i) => S.speed[i] >= MOVE_MIN_SPEED && arcOf(i) >= MOVE_MIN_ARC) : cutFree;
   out.notSwing = cutFree.length - realPeaks.length;
-  let swings = realPeaks.map((i) => {
+  // 전신이 화면에 들어오기 전(카메라를 켜고 자리로 걸어가는 동안)의 움직임은 스윙으로 세지 않는다.
+  // 실시간 촬영은 그 시각을 촬영 중에 정해 넘겨주고(fr.startAt), 불러온 영상은 여기서 찾는다.
+  // 끝까지 전신이 안 들어오는 영상(발이 잘린 영상 등)은 불러온 영상에 한해 예전처럼 처음부터 센다.
+  const startAt = opts.startAt ?? fr.startAt ?? bodyStart(fr);
+  out.startAt = startAt;
+  const counted = startAt === null ? realPeaks : realPeaks.filter((i) => S.t[i] >= startAt);
+  out.early = realPeaks.length - counted.length;
+  let swings = counted.map((i) => {
     if (!mixed) return measureSwing(fr, S, cfg, i);
     const c = classifyGround(fr, S, i), bh = c.stroke === 'backhand';
     const s = measureSwing(fr, bh ? SB : S, STROKES[c.stroke], i);

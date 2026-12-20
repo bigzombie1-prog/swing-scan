@@ -1,14 +1,15 @@
 import { initPose, detect, newStream } from './pose.js';
-import { analyze, ladderStat, newFrames, packFrames, unpackFrames, stateAt, indexAt } from './metrics.js';
+import { analyze, ladderStat, newFrames, packFrames, unpackFrames, stateAt, indexAt, bodyStep } from './metrics.js';
 import { STROKES } from './strokes.js';
 import { drawScan, drawResult, drawIdle, drawProgress, drawVideo } from './render.js';
 import * as store from './store.js';
 import { LEVELS, LADDER, PASS, SOURCES, BASIS, BASIS_NAME, STANDARDS } from './standards.js';
 import { MISTAKE_NOTE } from './mistakes.js';
 import { openDecoder } from './decode.js';
-import { speak, hush, coachLine, closingLine, voiceSupported, spoken } from './coach.js';
+import { speak, hush, coachLine, closingLine, voiceSupported, spoken, prepState } from './coach.js';
 import { installHtml } from './pwa.js';
 import { decodeSound, tapSound, matchHits, hitAt, timingOf } from './sound.js';
+import { ballSize, newBallFinder, bodyCaps, findBall, packBall, unpackBall, buildTracks, ballEvents, fuseSound } from './ball.js';
 import { applyLevel, levelMatrix, levelWorld, tiltOf, gravityOf, rollOnly, estimateTilt, grayOf, startSensor, stopSensor, sensorGravity, smoothGravity } from './level.js';
 
 const $ = (id) => document.getElementById(id);
@@ -92,6 +93,34 @@ function luma(v) {
   } catch (e) { return NaN; }
 }
 
+// 공 찾기: 장면을 작게 줄여 공 후보만 적어 둔다(장면마다 최대 6개 자리). 궤적·바운드는 분석 때 이 기록으로 만든다.
+const BALL_ON = !/[?&]noball\b/.test(location.search); // 주소에 ?noball 을 붙이면 공 찾기를 끈다(문제가 생겼을 때 견줘 보기용)
+const ballCv = document.createElement('canvas'), ballCtx = ballCv.getContext('2d', { willReadFrequently: true });
+function newBallLog(srcW, srcH) {
+  const [w, h] = ballSize(srcW || 16, srcH || 9);
+  ballCv.width = w; ballCv.height = h;
+  return { F: newBallFinder(w, h), w, h, asp: (srcW || 16) / (srcH || 9), c: [], ms: 0, n: 0, off: !BALL_ON };
+}
+function ballStep(B, img, lm) {
+  if (B.off) { B.c.push(null); return; }
+  const a = performance.now();
+  try {
+    ballCtx.drawImage(img, 0, 0, B.w, B.h);
+    B.c.push(findBall(B.F, ballCtx.getImageData(0, 0, B.w, B.h).data, 4, bodyCaps(lm, B.w, B.h)));
+  } catch (e) { B.c.push(null); }
+  B.ms += performance.now() - a; B.n++;
+}
+// 스윙마다 들어오는 공·바운드를 붙인다. 소리가 있으면 영상이 짚은 바운드 자리를 소리로 좁힌다.
+function ballInfo(fr, an, snd) {
+  if (!fr.ball || !an || !an.swings.length) return null;
+  const tracks = buildTracks(fr.t, fr.ball, fr.ballAsp || 16 / 9);
+  const ev = ballEvents(an.swings, fr, tracks, an.hand);
+  fuseSound(ev, snd, an.sound && an.sound.hits >= 3 ? an.sound.med : 0);
+  an.swings.forEach((s, i) => { s.ball = ev[i]; });
+  const bn = ev.filter((e) => e.bounce);
+  return { n: ev.length, seen: ev.filter((e) => e.seen).length, bounces: bn.length, fused: bn.filter((e) => e.bounce.src === 'video+sound').length };
+}
+
 async function loadVideo(blob, name, opts = {}) {
   if (st.live) await stopLive(false);
   const token = ++st.token;
@@ -112,6 +141,7 @@ async function loadVideo(blob, name, opts = {}) {
       fr = newFrames();
       const dur = vid.duration, step = dur > 120 ? 1 / 15 : 1 / 30;
       const lums = [];
+      let B = newBallLog(vid.videoWidth, vid.videoHeight);
       st.busyLabel = '스윙 분석 중';
       // 빠른 길: 영상을 직접 풀어 순서대로 받는다. 안 되면 아래의 한 장씩 찾아가는 방식으로 돌아간다.
       let fast = false;
@@ -125,6 +155,7 @@ async function loadVideo(blob, name, opts = {}) {
           if (f.t >= dur - 0.01) break;
           const r = detect(f.img, f.t * 1000);
           fr.t.push(f.t); fr.lm.push(r ? r.lm : null); fr.w.push(r ? r.w : null);
+          ballStep(B, f.img, r ? r.lm : null);
           if (k % 15 === 0) lums.push(luma(f.img));
           st.progress = f.t / dur;
           if (++k % 6 === 0) await sleep(0);
@@ -132,23 +163,27 @@ async function loadVideo(blob, name, opts = {}) {
         fast = fr.t.length > 0;
       } catch (e) {
         console.warn('빠른 분석을 쓸 수 없어 기본 방식으로 바꿉니다', e);
-        fr = newFrames(); lums.length = 0; newStream();
+        fr = newFrames(); lums.length = 0; newStream(); B = newBallLog(vid.videoWidth, vid.videoHeight);
       }
       if (!fast) for (let t = 0, k = 0; t < dur - 0.01; t += step, k++) {
         if (token !== st.token) return;
         await seekTo(vid, t);
         const r = detect(vid, t * 1000);
         fr.t.push(t); fr.lm.push(r ? r.lm : null); fr.w.push(r ? r.w : null);
+        ballStep(B, vid, r ? r.lm : null);
         if (k % 15 === 0) lums.push(luma(vid));
         st.progress = t / dur;
       }
-      st.perf = { fast, analyzeMs: Math.round(performance.now() - t0), frames: fr.t.length };
+      fr.ball = B.c; fr.ballAsp = B.asp;
+      st.perf = { fast, analyzeMs: Math.round(performance.now() - t0), frames: fr.t.length, ballMs: B.n ? +(B.ms / B.n).toFixed(1) : null };
       const ok = lums.filter(Number.isFinite);
       bright = ok.length ? ok.reduce((a, b) => a + b, 0) / ok.length : NaN;
     }
     if (token !== st.token) return;
     // 카메라 수평: 실시간 촬영분은 찍을 때 이미 바로 세웠고, 그 밖에는 화면 속 곧은 선으로 기울기를 재어 좌표를 바로 세운다
     if (opts.level) fr.level = opts.level;
+    if (opts.ball && !fr.ball) { fr.ball = unpackBall(opts.ball, fr.t.length); fr.ballAsp = opts.ballAsp || 16 / 9; }
+    if (Number.isFinite(opts.startAt)) fr.startAt = opts.startAt;
     if (!fr.level || (fr.level.src === 'sensor' && !fr.level.check)) {
       st.busyLabel = '카메라 수평 확인 중';
       const est = await tiltFromVideo(vid, token, fr);
@@ -217,6 +252,7 @@ function reanalyze(doSave = true) {
     localStorage.setItem('swingscan.rung', String(L.locked ? (L.cleared && st.an.swings.length >= 5 ? Math.min(LADDER.length - 1, L.idx + 1) : L.idx) : L.idx));
   }
   st.an.sound = matchHits(st.snd, st.an.swings);
+  st.an.ball = ballInfo(st.fr, st.an, st.snd);
   st.sel = st.an.summary ? st.an.summary.bestIdx : 0;
   // 동작·손 설정이 영상과 안 맞아 보이면 더 잘 맞는 설정을 알려 준다 (서브는 구조가 달라 견주지 않는다)
   st.suggest = null;
@@ -249,12 +285,12 @@ async function save() {
     checks: an.summary.per.map((p) => ({ key: p.key, short: p.short, avg: p.avg })),
   };
   try {
-    await store.saveSession(meta, { blob: meta.hasVideo ? st.blob : null, frames: packFrames(st.fr), brightness: st.brightness, sound: st.snd, level: st.fr.level || null });
+    await store.saveSession(meta, { blob: meta.hasVideo ? st.blob : null, frames: packFrames(st.fr), brightness: st.brightness, sound: st.snd, ball: st.fr.ball ? packBall(st.fr.ball) : null, ballAsp: st.fr.ballAsp || null, level: st.fr.level || null, startAt: st.fr.startAt ?? null });
     navigator.storage?.persist?.();
   } catch (e) {
     try {
       meta.hasVideo = false;
-      await store.saveSession(meta, { blob: null, frames: packFrames(st.fr), brightness: st.brightness, sound: st.snd, level: st.fr.level || null });
+      await store.saveSession(meta, { blob: null, frames: packFrames(st.fr), brightness: st.brightness, sound: st.snd, ball: st.fr.ball ? packBall(st.fr.ball) : null, ballAsp: st.fr.ballAsp || null, level: st.fr.level || null, startAt: st.fr.startAt ?? null });
       toast('저장 공간이 부족해 점수만 기록했습니다');
     } catch (e2) { toast('기록을 저장하지 못했습니다'); await refreshSessions(); return false; }
   }
@@ -331,8 +367,8 @@ async function startLive() {
     const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: st.target ? 5e6 : 2.5e6 } : undefined);
     rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
     rec.start(1000);
-    st.live = { stream, fr: newFrames(), t0: performance.now(), lastT: -1, lastAn: 0, gap: 300, saidTI: -1, mirror: st.selfie, level: liveLevel(), an: null, rec, chunks, lock: null, tap, front, lvl,
-      vf: null, vfAt: 0, vfM: -1, vfOff: null, lastId: -1, hist: [], runBase: 0, dts: [], tims: [], timedTI: -1 };
+    st.live = { ball: BALL_ON ? { F: null, c: [], off: false } : null, balls: [], stream, fr: newFrames(), t0: performance.now(), lastT: -1, lastAn: 0, gap: 300, saidTI: -1, mirror: st.selfie, level: liveLevel(), an: null, rec, chunks, lock: null, tap, front, lvl,
+      body: { run: null, last: undefined, at: null, asked: false }, vf: null, vfAt: 0, vfM: -1, vfOff: null, lastId: -1, hist: [], runBase: 0, dts: [], tims: [], timedTI: -1 };
     watchFrames(st.live);
     // 화면이 꺼지면 분석도 멈추므로 촬영 중에는 화면을 켜 둔다
     if (navigator.wakeLock) navigator.wakeLock.request('screen').then((l) => { if (st.live) st.live.lock = l; else l.release(); }, () => {});
@@ -374,18 +410,56 @@ function liveAnalyze(L, t) {
   const fr = L.fr;
   let sub = fr;
   if (t > LIVE_WIN + 5) { const i0 = Math.max(0, indexAt(fr.t, t - LIVE_WIN)); sub = { t: fr.t.slice(i0), lm: fr.lm.slice(i0), w: fr.w.slice(i0) }; }
-  const an = analyze(sub, { stroke: st.stroke, hand: st.hand, level: L.level, neutral: 'auto', live: true, causal: true, runBase: L.runBase });
+  const an = analyze(sub, { stroke: st.stroke, hand: st.hand, level: L.level, neutral: 'auto', live: true, causal: true, runBase: L.runBase, startAt: L.body.at ?? 1e9 });
   const lastT = L.hist.length ? L.hist[L.hist.length - 1].tI : -1e9;
   const fresh = an.swings.filter((s) => s.tI > lastT + 0.5);
   for (const s of fresh) {
     const tm = L.tims.find((x) => Math.abs(x.tI - s.tI) < 0.1);
     if (tm) s.timing = tm.timing;
+    const bl = L.balls.find((x) => Math.abs(x.tI - s.tI) < 0.1);
+    if (bl) s.ball = bl.ball;
     if (s.tI < t - LIVE_FREEZE) { L.hist.push(s); L.runBase = Math.max(L.runBase, s.peakSpeed); }
   }
   an.swings = L.hist.concat(fresh.filter((s) => s.tI >= t - LIVE_FREEZE));
   an.swings.forEach((s, k) => { s.n = k + 1; });
   if (an.swings.length) an.summary = { ...(an.summary || {}), avg: Math.round(an.swings.reduce((a, s) => a + s.score, 0) / an.swings.length) };
   return an;
+}
+// 실시간 공 찾기: 장면마다 후보를 적는다. 기기가 느려 장면당 14ms 넘게 걸리면 이 촬영에서는 끈다(자세 인식이 먼저다).
+function liveBallStep(L, lm) {
+  const B = L.ball, i = B.c.length;
+  B.c.push(null);
+  if (B.off || !cam.videoWidth) return;
+  if (!B.F) {
+    // 카메라 화면을 본 화면에서 읽어 오면 장면당 10ms 넘게 자세 인식을 붙잡는다. 줄인 그림만 일꾼에게 넘기고(0.4ms) 읽기·찾기는 거기서 한다.
+    try {
+      const [w, h] = ballSize(cam.videoWidth, cam.videoHeight);
+      Object.assign(B, { F: true, w, h, asp: cam.videoWidth / cam.videoHeight, sent: 0, got: 0, fly: 0, wk: new Worker(new URL('./ball-worker.js', import.meta.url), { type: 'module' }) });
+      B.wk.onmessage = (e) => { B.fly--; if (e.data.c) { B.c[e.data.id] = e.data.c; B.got++; } };
+      B.wk.onerror = () => { B.off = true; };
+    } catch (e) { B.off = true; return; }
+  }
+  if (B.fly >= 2) return; // 일꾼이 두 장면 넘게 밀려 있으면 이 장면은 건너뛴다
+  const caps = bodyCaps(lm, B.w, B.h), msg = { id: i, w: B.w, h: B.h, caps };
+  B.sent++; B.fly++;
+  // 장면을 통째로 넘길 수 있으면(복사 없이 바로) 그렇게 하고, 안 되는 기기에서는 줄인 그림을 만들어 넘긴다
+  if (window.VideoFrame) {
+    try { const vf = new VideoFrame(cam); B.wk.postMessage({ ...msg, bmp: vf }, [vf]); return; } catch (e) { /* 아래 방식으로 */ }
+  }
+  if (!window.createImageBitmap) { B.off = true; return; }
+  createImageBitmap(cam, { resizeWidth: B.w, resizeHeight: B.h, resizeQuality: 'low' })
+    .then((bmp) => { if (st.live === L && !B.off) B.wk.postMessage({ ...msg, bmp }, [bmp]); else { bmp.close(); B.fly--; } })
+    .catch(() => { B.fly--; });
+}
+// 방금 스윙의 공·바운드: 임팩트 앞 2.5초의 후보만으로 궤적을 만든다
+function liveBall(L, s, snd) {
+  const B = L.ball, fr = L.fr;
+  if (!B || !B.wk || B.off) return null;
+  const i0 = Math.max(0, indexAt(fr.t, s.tI - 2.5)), i1 = Math.min(fr.t.length, indexAt(fr.t, s.tI + 0.15) + 1);
+  const sub = { t: fr.t.slice(i0, i1), lm: fr.lm.slice(i0, i1) };
+  const ev = ballEvents([s], sub, buildTracks(sub.t, B.c.slice(i0, i1), B.asp), st.hand);
+  if (snd) { const d = L.dts.slice().sort((a, b) => a - b); fuseSound(ev, snd, d.length >= 3 ? d[d.length >> 1] : 0); }
+  return ev[0];
 }
 function liveTick() {
   const L = st.live, now = performance.now(), t = (now - L.t0) / 1000;
@@ -401,6 +475,10 @@ function liveTick() {
     // 카메라가 기울어 있으면 그만큼 관절 좌표를 바로 세워 담는다
     const lv = L.lvl;
     if (lv.src === 'sensor') { const g = sensorGravity(L.front); if (g) { lv.g = smoothGravity(lv.g, g); lv.sum[0] += lv.g[0]; lv.sum[1] += lv.g[1]; lv.sum[2] += lv.g[2]; lv.n++; } }
+    // 전신이 화면에 들어와 자리를 잡은 시각부터 스윙을 센다 (그 전의 걸어가기·몸 돌리기는 세지 않는다)
+    if (L.body.at === null && bodyStep(L.body, tf, r ? r.lm : null) !== null && st.voice) speak('준비됐어요.');
+    if (L.body.at === null && !L.body.asked && t > 10) { L.body.asked = true; if (st.voice) speak('전신이 보이게 서 주세요.'); toast('머리부터 발까지 화면에 들어오면 스윙을 세기 시작합니다', 5000); }
+    if (L.ball) liveBallStep(L, r ? r.lm : null);
     L.fr.t.push(tf); L.fr.lm.push(r ? r.lm : null); L.fr.w.push(r ? (lv.g ? levelWorld(r.w, levelMatrix(rollOnly(lv.g))) : r.w) : null);
   }
   if (!L.an || now - L.lastAn > L.gap) {
@@ -408,7 +486,7 @@ function liveTick() {
     L.lastAn = now; L.gap = Math.max(300, (performance.now() - now) * 8); // 오래 찍어 계산이 무거워지면 간격을 늘린다
     sayNewSwing(L, t);
   }
-  drawScan(ctx, { an: L.an, fr: L.fr, time: t, source: cam, srcW: cam.videoWidth, srcH: cam.videoHeight, mirror: L.mirror, live: true, target: st.target, skeleton: st.skeleton });
+  drawScan(ctx, { an: L.an, fr: L.fr, time: t, source: cam, srcW: cam.videoWidth, srcH: cam.videoHeight, mirror: L.mirror, live: true, waitBody: L.body.at === null, target: st.target, skeleton: st.skeleton });
   const sw = L.an.swings;
   // 사용자가 끝낼 때까지 계속 찍는다. 다만 기기 메모리를 지키려고 30분이 되면 저장하고 멈춘다.
   if (t > 1800) { toast('30분이 되어 저장하고 멈췄습니다', 5000); stopLive(true); }
@@ -446,6 +524,8 @@ function sayNewSwing(L, t) {
       L.tims.push({ tI: x.tI, timing: x.timing }); L.timedTI = x.tI;
     }
   }
+  // 공·바운드: 바운드가 보였으면 준비 판단을 바운드 기준으로 한다
+  if (s.ball === undefined && L.ball) { s.ball = liveBall(L, s, L.tap ? L.tap.peek(L.t0) : null); L.balls.push({ tI: s.tI, ball: s.ball }); }
   const line = coachLine(s, prev, L.an);
   if (!line) return; // 말하지 않기로 한 움직임은 '말한 스윙'으로 치지 않는다 (바로 뒤의 진짜 스윙을 막지 않게)
   L.saidTI = s.tI;
@@ -467,6 +547,8 @@ async function stopLive(keep) {
     const g = L.lvl.n ? [L.lvl.sum[0] / L.lvl.n, L.lvl.sum[1] / L.lvl.n, L.lvl.sum[2] / L.lvl.n] : L.lvl.g, tl = tiltOf(g);
     L.fr.level = { ...levelInfo(L.lvl.src, tl.roll, L.lvl.est), applied: true };
   } else L.fr.level = { applied: false, src: null, why: L.lvl.why };
+  L.fr.startAt = L.body.at ?? 1e9;
+  if (L.ball && L.ball.wk) { L.ball.off = true; try { L.ball.wk.terminate(); } catch (e) { /* 이미 끝남 */ } L.fr.ball = L.ball.c; L.fr.ballAsp = L.ball.asp; st.liveBall = { frames: L.ball.c.length, sent: L.ball.sent, got: L.ball.got }; }
   if (L.lock) L.lock.release().catch(() => {});
   if (st.voice) { if (keep && L.an && L.an.swings.length) speak(closingLine(L.an)); else hush(); }
   if (!keep || L.fr.t.length < 10) { st.mode = st.an ? 'review' : 'idle'; ui(); return; }
@@ -584,6 +666,18 @@ function renderResult() {
     </tbody></table></div>
     ${st.snd && st.snd.mic ? `<p class="sub" style="margin:8px 0 0">쓴 마이크: ${esc(st.snd.mic)}${BT_MIC.test(st.snd.mic) ? ' · 이어폰 마이크로 녹음됐습니다. 코치 목소리가 뭉개졌다면 「소리 녹음」을 끄세요.' : ''}</p>` : ''}
     <p class="sub" style="margin:8px 0 0">스윙별(내 평소 자리와의 차이): ${sd.per.map((p, i) => `<b>${i + 1}</b> ${!p.hit ? '소리 없음' : p.off ? `<b class="warn">${msT(p.dev)} ${p.off === 'early' ? '밀림' : '서두름'}</b>` : msT(p.dev)}`).join(' · ')}</p></div>`;
+  // 공·바운드 카드 (채점 제외)
+  const bl = an.ball, secT = (v) => `${v.toFixed(2)}초`;
+  const blPrep = bl ? an.swings.map((s) => { const p = prepState(s, an); return p && p.by === 'bounce' ? p : null; }) : [];
+  const blOk = blPrep.filter(Boolean), blBefore = an.swings.map((s) => s.ball && s.ball.bounce && s.ball.bounce.before).filter(Number.isFinite).sort((a, b) => a - b);
+  const ballHtml = !bl ? '' : `<div class="card" id="ballCard"><h3>공·바운드 <span class="badge" style="margin-left:6px">채점 제외</span></h3><p class="sub">화면에서 움직이는 작은 공 색 덩어리를 이어 궤적을 만들고, 임팩트 직전에 치는 손 쪽으로 다가온 것만 내 공으로 봅니다. 바운드는 공이 내려오다 꺾이는 자리이고, 소리가 있으면 그 자리의 소리로 시각을 좁힙니다.</p>
+    <div class="tbl-wrap"><table class="wrap"><thead><tr><th>항목</th><th>값</th><th>뜻</th></tr></thead><tbody style="cursor:default">
+    <tr><td>공이 보인 스윙</td><td>${bl.seen} / ${bl.n}개</td><td>안 보인 스윙은 공이 몸·배경에 가렸거나 너무 작게 찍힌 것입니다. 공이 안 보인 스윙은 예전처럼 몸 움직임만으로 준비를 봅니다</td></tr>
+    <tr><td>바운드를 찾은 스윙</td><td>${bl.bounces}개${bl.bounces ? ` (소리로 좁힌 것 ${bl.fused}개)` : ''}</td><td>공이 바닥과 색이 비슷하면 바닥 가까이에서 놓치기 쉽습니다. 뒤에서 조금 높게 찍을수록 잘 보입니다</td></tr>
+    <tr><td>바운드에서 임팩트까지</td><td>${blBefore.length ? secT(blBefore[blBefore.length >> 1]) : '–'}</td><td>가운데 값. 짧을수록 공이 빠르거나 바운드 직후에 친 것입니다</td></tr>
+    <tr><td>바운드 전에 준비를 끝낸 스윙</td><td>${blOk.length ? `<b class="${blOk.every((p) => !p.late) ? 'good' : 'warn'}">${blOk.filter((p) => !p.late).length} / ${blOk.length}개</b>` : '–'}</td><td>공이 튈 때까지 어깨 회전을 거의(80%) 끝냈는지 봅니다. 바운드가 또렷이 보인 스윙만 셉니다. 늦은 스윙은 음성 코치가 「바운드 전에 준비」라고 말합니다</td></tr>
+    </tbody></table></div>
+    <p class="sub" style="margin:8px 0 0">스윙별: ${an.swings.map((s, i) => { const e = s.ball, p = blPrep[i]; return `<b>${i + 1}</b> ${!e || !e.seen ? '공 안 보임' : !e.bounce ? '공 봄' : `바운드 ${secT(e.bounce.before)} 전${e.bounce.src === 'video+sound' ? '(소리)' : ''}${p ? (p.late ? ` <b class="warn">준비 ${secT(-p.margin)} 늦음</b>` : ' 준비 ✓') : ''}`}`; }).join(' · ')}</p></div>`;
   const footHtml = !ft ? '' : `<div class="card"><h3>풋워크·준비 측정 <span class="badge" style="margin-left:6px">채점 제외</span></h3><p class="sub">다리가 보인 스윙 ${ft.n}개의 임팩트 순간을 잰 값입니다. 공개 영상 13편에서 이 값들은 수준에 따라 뚜렷하게 갈리지 않아 아직 점수에는 넣지 않습니다.</p>
     <div class="tbl-wrap"><table class="wrap"><thead><tr><th>항목</th><th>내 값</th><th>참고 (같은 방식으로 잰 값)</th></tr></thead><tbody style="cursor:default">
     <tr><td>스탠스</td><td>오픈 ${ft.open} · 세미오픈 ${ft.semi} · 뉴트럴·클로즈 ${ft.closed}</td><td>선수 연습: 오픈 14 · 세미오픈 37 · 뉴트럴·클로즈 42</td></tr>
@@ -655,6 +749,7 @@ function renderResult() {
   ${mkHtml}
   ${footHtml}
   ${soundHtml}
+  ${ballHtml}
   <div class="card"><h3>원인과 훈련 추천</h3><p class="sub">점수를 가장 많이 깎은 항목부터 고칩니다.</p>${drills}</div>
   <div class="card"><h3>힘 전달 순서 · ${sel.n}회차</h3><p class="sub">좋은 스윙은 골반 → 어깨 → 팔꿈치 → 손목 순서로 속도가 최고에 이릅니다. 전체 ${an.swings.length}개 중 ${sm.chainOk}개가 이 순서였습니다.</p>
     ${chainSvg(sel)}
@@ -830,7 +925,7 @@ $('tab-history').addEventListener('click', async (e) => {
   st.stroke = meta.stroke; st.hand = meta.hand;
   setSeg($('strokeSeg'), st.stroke); setSeg($('handSeg'), st.hand);
   setTab('result');
-  await loadVideo(data.blob, meta.name, { frames: unpackFrames(data.frames), level: data.level || undefined, sound: data.sound, id: meta.id, date: meta.date, brightness: data.brightness, live: !!meta.live, rung: meta.live && meta.auto && LEVELS[meta.level] ? meta.level : null });
+  await loadVideo(data.blob, meta.name, { ball: data.ball || undefined, ballAsp: data.ballAsp, frames: unpackFrames(data.frames), level: data.level || undefined, startAt: data.startAt ?? undefined, sound: data.sound, id: meta.id, date: meta.date, brightness: data.brightness, live: !!meta.live, rung: meta.live && meta.auto && LEVELS[meta.level] ? meta.level : null });
   renderHistory();
 });
 

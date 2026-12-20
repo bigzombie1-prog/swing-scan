@@ -36,12 +36,18 @@ export function hush() { if (voiceSupported) try { synth.cancel(); } catch (e) {
 // "내 평소(그때까지 가운데 값)의 60%에 못 미치면서 0.45초 미만"일 때만 늦었다고 본다.
 const SHOT = { forehand: '포', backhand: '백', serve: '서브' };
 const LATE_ABS = 0.3, LATE_REL = 0.6, LATE_CAP = 0.45;
+export const BOUNCE_U = 0.1, BOUNCE_LATE = 0.1;
 const leadOf = (s) => (s && s.stroke !== 'serve' && !s.lowConf && s.foot && Number.isFinite(s.foot.lead) && !(s.vis && s.vis.turn < 0.5) && !(s.take < 35) ? s.foot.lead : NaN);
 export function prepState(s, an) {
   const lead = leadOf(s);
   if (!Number.isFinite(lead) || an.cfg.key === 'serve') return null;
   const prior = an.swings.filter((x) => x.tI < s.tI).map(leadOf).filter(Number.isFinite).sort((a, b) => a - b);
   const usual = prior.length >= 3 ? prior[prior.length >> 1] : NaN;
+  // 공의 바운드가 보였으면 그것이 기준이다: 공이 튈 때까지 어깨 회전을 끝냈는가.
+  // 영상이 바운드를 0.1초 안으로 짚었을 때만 쓰고, 회전이 바운드보다 0.1초 넘게 늦게 끝났을 때 늦었다고 본다.
+  // (바운드가 또렷이 보인 스윙 24개: 상급·선수는 16개 중 15개가 이 기준을 지켰고, 초·중급은 8개 중 4개가 늦었다)
+  const b = s.ball && s.ball.bounce;
+  if (b && (b.u || 0) <= BOUNCE_U && Number.isFinite(b.before)) return { lead, usual, late: lead < b.before - BOUNCE_LATE, by: 'bounce', bounce: b.before, margin: lead - b.before };
   const late = lead < LATE_ABS || (Number.isFinite(usual) && lead < usual * LATE_REL && lead < LATE_CAP);
   return { lead, usual, late };
 }
@@ -60,7 +66,7 @@ export function coachLine(s, prev, an) {
   // 준비가 늦으면 자세가 함께 무너지므로 준비를 먼저 말한다. 다만 연달아 늦을 때는 두 번째부터 자세 이야기도 번갈아 한다.
   const prep = prepState(s, an), prepPrev = prev ? prepState(prev, an) : null;
   const weak0 = s.checks.some((c) => !c.hidden && c.score < 0.8 && c.key !== 'speed' && c.key !== 'power');
-  if (prep && prep.late && !(prepPrev && prepPrev.late && weak0)) return say('준비 더 일찍');
+  if (prep && prep.late && !(prepPrev && prepPrev.late && weak0)) return say(prep.by === 'bounce' ? '바운드 전에 준비' : '준비 더 일찍');
   if (prep && !prep.late && prepPrev && prepPrev.late && !weak0) return say('준비 좋아졌어요');
   // 타점 타이밍(타구음 기준): 소리가 평소보다 일찍 났으면 스윙이 다 나오기 전에 맞은 것(밀린 타점), 늦게 났으면 스윙이 지나간 뒤 맞은 것.
   // 같은 말을 연달아 하지 않게, 바로 앞 스윙에서도 같은 쪽이었으면 자세 이야기로 넘어간다.
