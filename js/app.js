@@ -5,12 +5,13 @@ import { drawScan, drawResult, drawIdle, drawProgress, drawVideo } from './rende
 import * as store from './store.js';
 import { LEVELS, LADDER, passOf, SOURCES, BASIS, BASIS_NAME, STANDARDS } from './standards.js';
 import { MISTAKE_NOTE } from './mistakes.js';
+import { THEORY, REFS, FIT_NAME, theoryOf, refText } from './theory.js';
 import { openDecoder } from './decode.js';
 import { speak, hush, coachLine, closingLine, voiceSupported, spoken, prepState } from './coach.js';
 import { installHtml } from './pwa.js';
 import { decodeSound, tapSound, matchHits, hitAt, timingOf } from './sound.js';
 import { ballSize, newBallFinder, bodyCaps, findBall, packBall, unpackBall, buildTracks, ballEvents, fuseSound } from './ball.js';
-import { initRacket, racketBoxes, voteFrom, handStep, newHandState } from './hand.js';
+import { initRacket, racketBoxes, racketSnap, racketFind, racketReady, voteFrom, handStep, newHandState } from './hand.js';
 import { applyLevel, levelMatrix, levelWorld, tiltOf, gravityOf, rollOnly, estimateTilt, grayOf, startSensor, stopSensor, sensorGravity, smoothGravity } from './level.js';
 
 const $ = (id) => document.getElementById(id);
@@ -100,6 +101,8 @@ function luma(v) {
 }
 
 // 공 찾기: 장면을 작게 줄여 공 후보만 적어 둔다(장면마다 최대 6개 자리). 궤적·바운드는 분석 때 이 기록으로 만든다.
+// 견줘 보기용: 주소에 ?fps=15, ?model=lite 를 붙이면 불러온 영상을 그 설정으로 읽는다
+const TRY_FPS = +(new URLSearchParams(location.search).get('fps')) || 0, TRY_MODEL = new URLSearchParams(location.search).get('model');
 const BALL_ON = !/[?&]noball\b/.test(location.search); // 주소에 ?noball 을 붙이면 공 찾기를 끈다(문제가 생겼을 때 견줘 보기용)
 const ballCv = document.createElement('canvas'), ballCtx = ballCv.getContext('2d', { willReadFrequently: true });
 function newBallLog(srcW, srcH) {
@@ -145,12 +148,25 @@ async function loadVideo(blob, name, opts = {}) {
     let fr = opts.frames, bright = opts.brightness ?? NaN;
     if (!fr) {
       st.busyLabel = '자세 인식 엔진 준비 중';
-      await initPose('full');
+      await initPose(TRY_MODEL || 'full');
       newStream();
       fr = newFrames();
-      const dur = vid.duration, step = dur > 120 ? 1 / 15 : 1 / 30;
+      const dur = vid.duration, step = TRY_FPS ? 1 / TRY_FPS : dur > 120 ? 1 / 15 : 1 / 30;
       const lums = [];
       let B = newBallLog(vid.videoWidth, vid.videoHeight);
+      // 치는 손 자동: 영상을 읽는 김에 0.5초마다 한 장씩 라켓을 찾아 표를 쌓는다(실시간 촬영과 같은 방식). 모델을 못 불러오면 건너뛴다.
+      const HV = st.handAuto ? newHandState() : null, hvJobs = [];
+      if (HV) initRacket().catch(() => {});
+      const handLook = async (src, r, t) => {
+        if (!HV || HV.locked || !r || !racketReady() || t - HV.last < 0.5 || HV.fly >= 3) return;
+        HV.last = t;
+        const sw = vid.videoWidth, sh = vid.videoHeight, at = Float32Array.from(r.lm);
+        let snap = null;
+        try { snap = await racketSnap(src, at, sw, sh); } catch (e) { return; }
+        if (!snap) return;
+        HV.fly++;
+        hvJobs.push(racketFind(snap).then((boxes) => { HV.fly--; handStep(HV, voteFrom(at, boxes, sw, sh), t); }, () => { HV.fly--; }));
+      };
       st.busyLabel = '스윙 분석 중';
       // 빠른 길: 영상을 직접 풀어 순서대로 받는다. 안 되면 아래의 한 장씩 찾아가는 방식으로 돌아간다.
       let fast = false;
@@ -165,6 +181,7 @@ async function loadVideo(blob, name, opts = {}) {
           const r = detect(f.img, f.t * 1000);
           fr.t.push(f.t); fr.lm.push(r ? r.lm : null); fr.w.push(r ? r.w : null);
           ballStep(B, f.img, r ? r.lm : null);
+          await handLook(f.img, r, f.t);
           if (k % 15 === 0) lums.push(luma(f.img));
           st.progress = f.t / dur;
           if (++k % 6 === 0) await sleep(0);
@@ -180,9 +197,11 @@ async function loadVideo(blob, name, opts = {}) {
         const r = detect(vid, t * 1000);
         fr.t.push(t); fr.lm.push(r ? r.lm : null); fr.w.push(r ? r.w : null);
         ballStep(B, vid, r ? r.lm : null);
+        await handLook(vid, r, t);
         if (k % 15 === 0) lums.push(luma(vid));
         st.progress = t / dur;
       }
+      if (HV) { await Promise.race([Promise.all(hvJobs), sleep(5000)]); fr.handSeen = { hand: HV.hand, r: HV.r, l: HV.l, locked: HV.locked }; }
       fr.ball = B.c; fr.ballAsp = B.asp; fr.ballShaky = (B.shaky || 0) / Math.max(1, B.n);
       st.perf = { fast, analyzeMs: Math.round(performance.now() - t0), frames: fr.t.length, ballMs: B.n ? +(B.ms / B.n).toFixed(1) : null };
       const ok = lums.filter(Number.isFinite);
@@ -201,7 +220,10 @@ async function loadVideo(blob, name, opts = {}) {
       else if (est && est.ok) applyLevel(fr, levelInfo('lines', est.roll, est));
       else fr.level = { applied: false, src: null, why: est ? est.why : 'few' };
     }
-    st.fr = fr; st.brightness = bright; st.handFlipped = false; st.causal = !!opts.live; st.rungLock = opts.rung || null; st.fromHistory = !!opts.id;
+    // 라켓을 보고 손이 정해졌으면 그 손으로 채점한다(점수로 견줘 손을 바꾸는 것은 하지 않는다: 오른손 포핸드와 왼손 백핸드는 자세만으로 구별되지 않는다)
+    const seen = st.handAuto && !opts.id && fr.handSeen && fr.handSeen.hand;
+    if (seen && seen !== st.hand) { st.hand = seen; localStorage.setItem('swingscan.hand', seen); showHand(); toast(`라켓을 ${seen === 'R' ? '오른손' : '왼손'}에 든 것으로 보고 채점합니다`, 4000); }
+    st.fr = fr; st.brightness = bright; st.handFlipped = !!seen; st.causal = !!opts.live; st.rungLock = opts.rung || null; st.fromHistory = !!opts.id;
     st.sessionId = opts.id || Date.now(); st.date = opts.date || Date.now();
     // 타구음 확인용 소리: 실시간은 촬영 때 적어 둔 것, 그 밖에는 영상 파일에서 풀어 읽는다
     st.snd = opts.sound !== undefined ? opts.sound : await decodeSound(blob);
@@ -695,7 +717,16 @@ function renderResult() {
   const head = (mixed ? '<th>동작</th>' : '') + cfg.checks.map((c) => `<th>${c.short}</th>`).join('');
   const rows = an.swings.map((s, k) => `<tr data-k="${k}" class="${k === st.sel ? 'on' : ''}"><td>${s.n}회${s.lowConf ? '<span class="badge">신뢰도 낮음</span>' : ''}</td>${mixed ? `<td>${kind(s)}${s.strokeSure ? '' : '<span class="badge">애매함</span>'}</td>` : ''}${s.checks
     .map((c) => `<td class="${c.color}">${c.text}</td>`).join('')}<td><b>${s.score}</b></td></tr>`).join('');
-  const drills = (sm.weak.length ? sm.weak : []).map((p) => `<div class="drill"><h4><span class="dot ${p.avg >= 0.8 ? 'good' : p.avg >= 0.5 ? 'warn' : 'bad'}"></span>${p.label} · 달성 ${pctTxt(p.avg)}</h4><p>${p.cause}</p><ul>${p.drills
+  // 이론 근거(theory.js)와 '내 값 → 이번 목표 → 선수' 방향 줄. 조언마다 왜 그런지와 어디로 가는지를 함께 보여 준다.
+  const thHtml = (t) => (!t ? '' : `<p class="why"><b>왜 중요한가</b>${t.why}</p>${t.caveat ? `<p class="why"><b>알아 둘 점</b>${t.caveat}</p>` : ''}<p class="src"><span class="badge fit-${t.fit}">${FIT_NAME[t.fit] || '자료 기반'}</span>근거 ${refText(t)}</p>`);
+  const dirLine = (key) => {
+    const i = cfg.checks.findIndex((c) => c.key === key), c = cfg.checks[i]; if (!c || !an.std) return '';
+    const vs = an.swings.filter((s) => !s.checks[i].hidden).map((s) => c.value(s)).filter(Number.isFinite); if (!vs.length) return '';
+    const mineTxt = key === 'finish' ? `${vs.length}개 중 ${vs.filter((v) => v >= 1).length}개` : c.text(vs.reduce((a, b) => a + b, 0) / vs.length);
+    const sk = mixed ? 'forehand' : cfg.key, pro = STANDARDS[sk] && STANDARDS[sk].pro;
+    return `<p class="dir"><span><b>내 값</b>${mineTxt}</span><i>→</i><span><b>이번 목표 · ${LEVELS[an.level].name}</b>${c.goal(an.std)}</span>${an.level !== 'pro' && pro && key !== 'finish' ? `<i>→</i><span><b>선수</b>${c.goal(pro)}</span>` : ''}</p>`;
+  };
+  const drills = (sm.weak.length ? sm.weak : []).map((p) => `<div class="drill"><h4><span class="dot ${p.avg >= 0.8 ? 'good' : p.avg >= 0.5 ? 'warn' : 'bad'}"></span>${p.label} · 달성 ${pctTxt(p.avg)}</h4>${dirLine(p.key)}<p>${p.cause}</p>${thHtml(theoryOf(cfg.key, p.key))}<ul>${p.drills
     .map((d) => `<li>${d}</li>`).join('')}</ul></div>`).join('') || '<p class="sub">모든 항목이 90% 이상입니다. 지금 자세를 반복해 굳히세요.</p>';
   const mk = sm.mistakes || [], mkFound = mk.filter((x) => x.found).length;
   // 풋워크·준비 측정 카드 (채점에는 넣지 않는다)
@@ -731,7 +762,7 @@ function renderResult() {
     </tbody></table></div><p class="sub" style="margin:10px 0 0">스탠스는 두 발을 이은 선이 준비 자세에서 얼마나 돌았는지로 가립니다(30° 미만 오픈, 60° 이상 뉴트럴·클로즈). 카메라 한 대의 깊이 추정이라 어림값입니다. 스플릿 스텝은 판정이 아직 믿을 만하지 않아 넣지 않았습니다.</p></div>`;
   const mkHtml = !mk.length ? '' : `<div class="card"><h3>초보자가 흔히 하는 실수 점검</h3><p class="sub">${mkFound ? `${mk.length}가지 중 <b class="bad">${mkFound}가지</b>가 보입니다. 이것부터 고치면 점수가 가장 빨리 오릅니다.` : `${mk.length}가지 모두 보이지 않습니다.`}</p>${mk
     .map((x) => `<div class="drill mk"><h4><span class="dot ${x.found === null ? 'warn' : x.found ? 'bad' : 'good'}"></span>${x.title}<span class="badge ${x.found === null ? '' : x.found ? 'bad' : 'good'}">${x.found === null ? '판정 보류' : x.found ? '보임' : '괜찮음'}</span></h4>
-      <p><b>내 값</b> ${x.mine}<br><b>견줄 값</b> ${x.ref}</p>${x.found ? `<p>${x.why}</p><ul>${x.drills.map((d) => `<li>${d}</li>`).join('')}</ul>` : ''}</div>`).join('')}
+      <p><b>내 값</b> ${x.mine}<br><b>견줄 값</b> ${x.ref}</p>${x.found ? `<p>${x.why}</p>${thHtml(THEORY.mistakes[x.key])}<ul>${x.drills.map((d) => `<li>${d}</li>`).join('')}</ul>` : ''}</div>`).join('')}
     <p class="note" style="margin-top:10px">${MISTAKE_NOTE}</p></div>`;
   const lv = LEVELS[an.level];
   // 단계 사다리 카드
@@ -761,11 +792,14 @@ function renderResult() {
   const stdHtml = `<div class="card"><h3>채점 기준 · ${lv.name}</h3><p class="sub" style="margin-bottom:0">${lv.desc} 수준의 만점 구간입니다. 위쪽 '기준'에서 바꾸면 바로 다시 채점합니다.</p>
     ${stdParts.map(([k, list]) => stdTable(k, list)).join('')}
     ${an.slowMo ? '<p class="note" style="margin-top:10px">손목 속도가 제 속도로 찍은 영상보다 훨씬 낮아 느린 화면(슬로 모션)이나 시범 동작으로 보고 「스윙 힘」은 채점에서 뺐습니다.</p>' : ''}
-    ${SOURCES.length ? `<p class="note" style="margin-top:10px">측정에 쓴 자료: ${SOURCES.map(esc).join(' · ')}</p>` : ''}</div>`;
+    ${SOURCES.length ? `<p class="note" style="margin-top:10px">측정에 쓴 자료: ${SOURCES.map(esc).join(' · ')}</p>` : ''}
+    <details class="th"><summary>항목별 이론 근거 보기</summary><p class="sub" style="margin:8px 0">조언은 생체역학 문헌이 그 방향을 지지하고, 우리가 잰 영상에서도 그 값이 수준을 가를 때만 냅니다. 「정답 없음」 항목은 고칠 것으로 내지 않습니다.</p>${stdParts.map(([k]) => `${mixed ? `<p class="sub" style="margin:8px 0 2px"><b style="color:var(--text)">${STROKES[k].name}</b></p>` : ''}${STROKES[k].checks.map((c) => { const t = theoryOf(k, c.key); return t ? `<div class="drill"><h4>${c.label(an.hand)}<span class="badge fit-${t.fit}">${FIT_NAME[t.fit]}</span></h4><p>${t.why}</p>${t.caveat ? `<p>${t.caveat}</p>` : ''}<p class="src">근거 ${refText(t)}</p></div>` : ''; }).join('')}`).join('')}
+    <p class="note" style="margin-top:10px">참고 문헌<br>${Object.values(REFS).map((r) => esc(r.full) + (r.seen === 'abs' ? ' (초록 확인)' : '')).join('<br>')}</p></details></div>`;
   const wrong = [];
   for (let i = 1; i < sel.chain.length; i++) if (!(sel.chain[i].ms >= sel.chain[i - 1].ms - 40)) wrong.push(`${sel.chain[i].label}이(가) ${sel.chain[i - 1].label}보다 먼저`);
   // 맨 위에는 '지금 고칠 것'만 보여 준다: 흔한 실수로 잡힌 것 먼저, 그다음 점수를 가장 많이 깎은 항목. 둘까지만.
   const COVER = { armOnly: 'turn', finishCut: 'finish', uneven: 'speed', flatShoulder: 'tilt' };
+  const briefOf = (key) => { const t = theoryOf(cfg.key, key); return t ? `${t.brief} (${refText(t)})` : ''; };
   const fixes = mk.filter((x) => x.found).map((x) => ({ key: COVER[x.key], title: x.title, mine: `${x.mine} · 견줄 값 ${x.ref}`, drill: x.drills[0] }));
   for (const p of sm.weak) {
     if (fixes.some((f) => f.key === p.key)) continue;
@@ -774,7 +808,7 @@ function renderResult() {
   }
   const fixHtml = fixes.length
     ? `<div class="card fix"><h3>지금 고칠 것</h3><p class="sub">${lv.name} 기준으로 채점했습니다. 이것부터 고치면 점수가 가장 빨리 오릅니다.</p><ol>${fixes.slice(0, 2)
-      .map((f) => `<li><b>${f.title}</b><span>${f.mine}</span><span><em>연습</em> ${f.drill}</span></li>`).join('')}</ol></div>`
+      .map((f) => `<li><b>${f.title}</b><span>${f.mine}</span>${briefOf(f.key) ? `<span><em>이유</em> ${briefOf(f.key)}</span>` : ''}<span><em>연습</em> ${f.drill}</span></li>`).join('')}</ol></div>`
     : `<div class="card fix"><h3>고칠 것이 없습니다</h3><p class="sub" style="margin:0">${lv.name} 기준으로 모든 항목이 90% 이상입니다. 지금 자세를 반복해 굳히세요.</p></div>`;
   const lowHtml = q.conf < 0.6 ? `<div class="card" style="border-color:var(--warn)"><h3>촬영 상태 때문에 점수가 흔들릴 수 있습니다</h3><p class="sub" style="margin:0">${q.items.filter((i) => i.ok !== 'good').slice(0, 2).map((i) => esc(i.detail)).join(' ')}</p></div>` : '';
   el.innerHTML = `${sgHtml}

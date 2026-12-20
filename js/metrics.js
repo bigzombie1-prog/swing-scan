@@ -2,6 +2,7 @@
 import { STROKES, GOOD, colorOf, clamp } from './strokes.js';
 import { STANDARDS, LEVELS, LADDER, passOf } from './standards.js';
 import { findMistakes } from './mistakes.js';
+import { advisable } from './theory.js';
 
 const D = 180 / Math.PI;
 
@@ -652,7 +653,7 @@ function summarize(an) {
     tip: c.tip(swings[bestIdx], hand),
   }));
   const ranked = [...per].sort((a, b) => b.loss - a.loss);
-  const weak = ranked.filter((p) => p.avg < 0.9 && p.loss > 0).slice(0, 2); // 채점하지 않는 항목(배점 0)은 숙제로 내지 않는다
+  const weak = ranked.filter((p) => p.avg < 0.9 && p.loss > 0 && advisable(cfg.key, p.key)).slice(0, 2); // 이론 근거가 약한 항목(theory.js)도 숙제로 내지 않는다. // 채점하지 않는 항목(배점 0)은 숙제로 내지 않는다
   const homework = weak.map((p) => p.tip);
   const sp = swings.map((s) => s.peakSpeed);
   const m = mean(sp), sd = Math.sqrt(mean(sp.map((v) => (v - m) ** 2)));
