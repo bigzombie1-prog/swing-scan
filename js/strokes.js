@@ -69,7 +69,9 @@ const groundCommon = (isBackhand) => ({
       drills: ['옆으로 서서 골반과 어깨를 함께 돌려 준비한 뒤, 골반부터 풀며 빈 스윙 15회', '메디신볼을 옆으로 던지기: 골반 먼저, 어깨는 늦게'],
     },
     {
-      key: 'elbow', label: () => '임팩트 팔꿈치 각도', reveal: 'impact', weight: 5, short: '임팩트 팔꿈치',
+      // 채점하지 않고 참고로만 보여 준다(weight 0, 2026-12-20 사용자 결정). 알맞은 각도는 그립·치는 방식에 따라 달라 정답이 실증되지 않았다(theory.js).
+      // 배점을 빼도 통과선 90점에서 단계가 맞는 정도는 그대로였다(검증 74편 51% → 50%). 근거: research/tools/elbow_ladder.mjs
+      key: 'elbow', label: () => '임팩트 팔꿈치 각도 (참고)', reveal: 'impact', weight: 0, seen: 5, short: '임팩트 팔꿈치',
       value: (s) => s.elbowImpact, text: deg,
       score: (v, st) => band(v, st.elbow[0], st.elbow[1], 35), goal: (st) => `${st.elbow[0]}~${st.elbow[1]}°`,
       // 알맞은 각도는 그립·치는 방식에 따라 달라 정답이 실증되지 않았다(theory.js: fit weak). 숙제·음성으로 내지 않고 참고로만 보여 준다.

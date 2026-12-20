@@ -806,7 +806,7 @@ function renderResult() {
     else if (ld.cleared && top) msg = `가장 높은 <b>선수</b> 기준까지 넘겼습니다(스윙 점수의 가운데 값 ${stat}점).`;
     else if (ld.cleared) msg = `<b>${lv.name}</b> 기준을 넘겼습니다(가운데 값 ${stat}점 · 통과선 ${passOf(an.cfg.key)}점). ${ld.locked && an.swings.length < 5 ? `스윙 5개 이상으로 한 번 더 넘기면 <b>${LEVELS[LADDER[idx + 1]].name}</b> 기준으로 올라갑니다.` : `다음 촬영부터 <b>${LEVELS[LADDER[idx + 1]].name}</b> 기준으로 봅니다.`}`;
     else msg = `${ld.below ? `<b>${LEVELS[ld.below].name}</b> 단계를 넘겼고, ` : ''}지금은 <b>${lv.name}</b> 기준으로 채점합니다. 스윙 점수의 가운데 값이 <b>${stat}점</b>이고, <b>${passOf(an.cfg.key)}점</b>을 넘기면 ${top ? '사다리를 다 오른 것입니다' : `<b>${LEVELS[LADDER[idx + 1]].name}</b> 기준으로 올라갑니다`}.${sm.weakest && sm.weakest.avg < 0.9 ? ` 가장 모자란 항목은 <b>${sm.weakest.short}</b>(달성 ${pctTxt(sm.weakest.avg)})입니다.` : ''}`;
-    return `<div class="card"><h3>내 단계</h3><div class="rungs">${chips}</div><p class="sub" style="margin:12px 0 0">${msg}</p><p class="sub" style="margin:8px 0 0">단계는 지금 재는 자세 항목(어깨 회전·팔꿈치·속도·피니시)만으로 가립니다. 초보에서 중급까지는 잘 갈리지만 윗 단계일수록 구분이 무뎌지고, 실제 경기 수준(NTRP)과 같지는 않습니다.</p></div>`;
+    return `<div class="card"><h3>내 단계</h3><div class="rungs">${chips}</div><p class="sub" style="margin:12px 0 0">${msg}</p><p class="sub" style="margin:8px 0 0">단계는 지금 재는 자세 항목(어깨 회전·속도·힘·피니시)만으로 가립니다. 초보에서 중급까지는 잘 갈리지만 윗 단계일수록 구분이 무뎌지고, 실제 경기 수준(NTRP)과 같지는 않습니다.</p></div>`;
   })();
   const stdTable = (key, list) => {
     const c2 = STROKES[key], b2 = BASIS[key][an.level], std2 = STANDARDS[key][an.level];
