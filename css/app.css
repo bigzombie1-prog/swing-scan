@@ -170,3 +170,7 @@ svg text { font-family: inherit; }
 .badge.fit-weak { border-color: var(--muted); color: var(--muted); }
 details.th { margin-top: 12px; }
 details.th summary { cursor: pointer; font-size: 13px; font-weight: 700; color: var(--gold); padding: 6px 0; }
+/* 분석 중에 먼저 보여 주는 스윙 */
+.found { display: grid; gap: 8px; margin-top: 10px; }
+.found[hidden] { display: none; }
+.early-line { font-size: 15px; font-weight: 700; color: var(--gold); }

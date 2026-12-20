@@ -325,9 +325,22 @@ export function drawIdle(ctx, title, lines) {
   lines.forEach((l, k) => T(ctx, l, W / 2, 800 + k * 62, 30, C.muted, 500, 'center'));
 }
 
-export function drawProgress(ctx, ratio, label) {
+// found: 분석 중에 먼저 찾은 스윙 { swings, avg, line } (없으면 진행 표시만)
+export function drawProgress(ctx, ratio, label, found) {
   ctx.fillStyle = C.bg;
   ctx.fillRect(0, 0, W, H);
+  if (found && found.swings.length) {
+    const sw = found.swings, show = sw.slice(-12), per = 6, bw = 150, bh = 120, gap = 16, x0 = (W - (per * bw + (per - 1) * gap)) / 2;
+    T(ctx, `먼저 찾은 스윙 ${sw.length}개${found.avg != null ? ` · 평균 ${found.avg}점` : ''}`, W / 2, 300, 40, C.text, 700, 'center');
+    if (found.line) T(ctx, `${sw.length}회 · ${found.line}`, W / 2, 380, 44, C.gold, 700, 'center');
+    show.forEach((s, i) => {
+      const x = x0 + (i % per) * (bw + gap), y = 440 + Math.floor(i / per) * (bh + gap), last = i === show.length - 1;
+      box(ctx, x, y, bw, bh, 18, C.panel, last ? C.gold : null);
+      T(ctx, `${s.n}회${s.stroke ? (s.stroke === 'backhand' ? ' 백' : s.stroke === 'serve' ? ' 서브' : ' 포') : ''}`, x + bw / 2, y + 40, 26, C.muted, 500, 'center');
+      T(ctx, `${s.score}`, x + bw / 2, y + 96, 48, last ? C.gold : C.text, 700, 'center');
+    });
+    T(ctx, '다 읽으면 점수가 확정됩니다', W / 2, 760, 26, C.muted, 500, 'center');
+  }
   T(ctx, label, W / 2, 880, 40, C.text, 700, 'center');
   box(ctx, 190, 940, 700, 22, 11, C.panel);
   if (ratio > 0) box(ctx, 190, 940, Math.max(22, 700 * ratio), 22, 11, C.gold);

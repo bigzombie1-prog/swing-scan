@@ -167,6 +167,21 @@ async function loadVideo(blob, name, opts = {}) {
         HV.fly++;
         hvJobs.push(racketFind(snap).then((boxes) => { HV.fly--; handStep(HV, voteFrom(at, boxes, sw, sh), t); }, () => { HV.fly--; }));
       };
+      // 찾은 스윙부터 바로 보여 주기: 영상 시각 2초마다 그때까지 읽은 장면으로 채점해 분석 중 화면에 띄운다(실시간 촬영과 같은 방식, 끝나면 전체로 다시 채점해 확정)
+      const P = { fr, hist: [], tims: [], balls: [], runBase: 0, level: liveLevel(), body: { at: 0 }, last: 0 };
+      st.partial = null; showPartial();
+      const early = (t) => {
+        if (t - P.last < 2) return;
+        P.last = t;
+        if (HV && HV.hand && HV.hand !== st.hand) { st.hand = HV.hand; localStorage.setItem('swingscan.hand', HV.hand); showHand(); P.hist = []; P.runBase = 0; }
+        try {
+          const an = liveAnalyze(P, t);
+          if (!an.swings.length || (st.partial && st.partial.swings.length === an.swings.length)) return;
+          const s = an.swings[an.swings.length - 1];
+          st.partial = { swings: an.swings, avg: an.summary ? an.summary.avg : null, line: coachLine(s, an.swings[an.swings.length - 2], an) };
+          showPartial();
+        } catch (e) { /* 중간 채점은 못 해도 분석은 이어 간다 */ }
+      };
       st.busyLabel = '스윙 분석 중';
       // 빠른 길: 영상을 직접 풀어 순서대로 받는다. 안 되면 아래의 한 장씩 찾아가는 방식으로 돌아간다.
       let fast = false;
@@ -182,6 +197,7 @@ async function loadVideo(blob, name, opts = {}) {
           fr.t.push(f.t); fr.lm.push(r ? r.lm : null); fr.w.push(r ? r.w : null);
           ballStep(B, f.img, r ? r.lm : null);
           await handLook(f.img, r, f.t);
+          early(f.t);
           if (k % 15 === 0) lums.push(luma(f.img));
           st.progress = f.t / dur;
           if (++k % 6 === 0) await sleep(0);
@@ -190,6 +206,7 @@ async function loadVideo(blob, name, opts = {}) {
       } catch (e) {
         console.warn('빠른 분석을 쓸 수 없어 기본 방식으로 바꿉니다', e);
         fr = newFrames(); lums.length = 0; newStream(); B = newBallLog(vid.videoWidth, vid.videoHeight);
+        P.fr = fr; P.hist = []; P.runBase = 0; P.last = 0; st.partial = null; showPartial();
       }
       if (!fast) for (let t = 0, k = 0; t < dur - 0.01; t += step, k++) {
         if (token !== st.token) return;
@@ -198,6 +215,7 @@ async function loadVideo(blob, name, opts = {}) {
         fr.t.push(t); fr.lm.push(r ? r.lm : null); fr.w.push(r ? r.w : null);
         ballStep(B, vid, r ? r.lm : null);
         await handLook(vid, r, t);
+        early(t);
         if (k % 15 === 0) lums.push(luma(vid));
         st.progress = t / dur;
       }
@@ -629,7 +647,7 @@ function loop() {
   if (st.mode === 'idle') {
     drawIdle(ctx, `연습 시작을 누르거나 ${cfg.name} 영상을 불러오세요`, ['전신이 보이게 · 2~4m 거리', cfg.key === 'serve' ? '정면 또는 옆에서 · 밝은 곳' : '정면이나 뒤에서 · 밝은 곳', '같은 동작을 3~10개 연속으로', '영상은 이 기기 밖으로 나가지 않습니다']);
   } else if (st.mode === 'analyzing') {
-    drawProgress(ctx, st.progress, st.busyLabel);
+    drawProgress(ctx, st.progress, st.busyLabel, st.partial);
     $('busyText').textContent = `${st.busyLabel} ${Math.round(st.progress * 100)}%`;
   } else if (st.mode === 'live' && st.live) {
     liveTick();
@@ -654,6 +672,7 @@ function syncTransport(t) {
 }
 function ui() {
   const review = st.mode === 'review', busy = st.mode === 'analyzing';
+  if (!busy && st.partial) { st.partial = null; showPartial(); }
   $('controls').hidden = !review;
   $('busy').hidden = !busy;
   $('btnCancel').hidden = !!st.live || st.busyLabel === '촬영 정리 중';
@@ -666,6 +685,15 @@ function ui() {
   $('btnResult').classList.toggle('on', st.showResult);
   $('btnExport').disabled = st.exporting || !st.an || !st.an.summary;
   $('btnPng').disabled = !st.an || !st.an.summary;
+}
+// 분석 중에 먼저 찾은 스윙(중간 채점)을 진행 표시 아래에 보여 준다
+function showPartial() {
+  const el = $('busyFound'), p = st.partial;
+  el.hidden = !p;
+  if (!p) { el.innerHTML = ''; return; }
+  el.innerHTML = `<div class="hint">지금까지 스윙 ${p.swings.length}개${p.avg != null ? ` · 평균 ${p.avg}점` : ''} (다 읽으면 확정)</div>`
+    + `<div class="chips">${p.swings.map((s) => `<span class="chip"><i>${s.n}회${s.stroke ? (s.stroke === 'backhand' ? ' 백' : s.stroke === 'serve' ? ' 서브' : ' 포') : ''}</i>${s.score}</span>`).join('')}</div>`
+    + (p.line ? `<div class="early-line">${p.swings.length}회 · ${esc(p.line)}</div>` : '');
 }
 function renderChips() {
   const an = st.an;
