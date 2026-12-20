@@ -61,7 +61,7 @@ const groundCommon = (isBackhand) => ({
     {
       key: 'twist', label: () => '골반-어깨 꼬임', reveal: 'take', weight: isBackhand ? 10 : 15, short: '골반-어깨 꼬임',
       value: (s) => s.twist, text: sdeg, score: (v, st) => ramp(v, st.twist[0], st.twist[1]), goal: (st) => `${sdeg(st.twist[1])} 이상`,
-      tip: () => '골반이 어깨와 같이 돌아요 → 골반은 잡고 어깨만 더', cue: () => '골반은 잡아요',
+      tip: () => '골반이 어깨와 같이 돌아요 → 골반은 잡고 어깨만 더', cue: () => '골반은 두고 어깨만 더',
       cause: '골반과 어깨가 한 덩어리로 돕니다. 둘 사이의 꼬임이 없으면 몸통의 탄성을 쓰지 못합니다.',
       drills: ['의자에 앉아 골반을 고정하고 어깨만 돌리는 스윙 15회', '메디신볼을 옆으로 던지기: 골반 먼저, 어깨는 늦게'],
     },

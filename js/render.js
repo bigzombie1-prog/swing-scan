@@ -246,6 +246,23 @@ export function drawVideo(ctx, st, R = { x: 0, y: PANEL_H, w: W, h: H - PANEL_H 
       T(ctx, n, px(j), py(j) + u * 1.3, u * 3.4, C.ink, 800, 'center');
     });
   }
+  // 공 궤적: 지금 보고 있는 스윙으로 들어온 공이 지나온 자리(노란 점)와 바운드 자리(빨간 고리). 임팩트 조금 뒤까지 보여 준다
+  if (an && an.swings && st.ballTrail !== false) {
+    for (const s of an.swings) {
+      const e = s.ball, tr = e && e.path;
+      if (!tr || time < tr.t[0] || time > e.tI + 0.35) continue;
+      const bx = (x) => (mirror ? r[0] + (1 - x / tr.asp) * r[2] : r[0] + (x / tr.asp) * r[2]), by = (y) => r[1] + y * r[3];
+      const u = Math.max(2.5, r[3] / 300);
+      for (let k = 0; k < tr.t.length && tr.t[k] <= Math.min(time, e.tI) + 0.001; k++) {
+        ctx.fillStyle = e.bounce && tr.t[k] > e.bounce.t ? 'rgba(120,220,255,0.95)' : 'rgba(255,226,74,0.95)';
+        ctx.beginPath(); ctx.arc(bx(tr.x[k]), by(tr.y[k]), u, 0, 7); ctx.fill();
+      }
+      if (e.bounce && time >= e.bounce.t) {
+        ctx.strokeStyle = '#ff5a4d'; ctx.lineWidth = u * 0.9;
+        ctx.beginPath(); ctx.arc(bx(e.bounce.x), by(e.bounce.y), u * 3.6, 0, 7); ctx.stroke();
+      }
+    }
+  }
   if (st.caption) {
     ctx.fillStyle = 'rgba(8,24,24,0.82)';
     ctx.fillRect(110, y0 + 18, W - 220, 78);

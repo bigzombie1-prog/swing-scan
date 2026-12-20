@@ -7,6 +7,7 @@ export const BALL_W = 640;      // 공을 찾을 때 쓰는 화면의 긴 변(�
 export const BALL_K = 6;        // 장면마다 남기는 후보 수
 const DIFF = 16;                // 밝기가 이만큼 넘게 바뀐 점만 '움직인 점'으로 본다
 const MAX_AREA = 140, MAX_SIDE = 34;
+export const MAX_BLOBS = 60;
 
 export function ballSize(srcW, srcH) {
   const k = BALL_W / Math.max(srcW, srcH);
@@ -62,6 +63,7 @@ export function findBall(F, px, step = 4, caps = null) {
     const m = (d1 > DIFF || d1 < -DIFF) && (d2 > DIFF || d2 < -DIFF) ? 1 : 0;
     mask[i] = m; cnt += m;
   }
+  F.moved = cnt / n; F.blobs = 0;
   if (cnt > n * 0.25) return []; // 화면 전체가 바뀜(카메라가 움직였거나 장면이 바뀜)
   const out = [], st = F.stack;
   for (let i0 = 0; i0 < n; i0++) {
@@ -85,6 +87,7 @@ export function findBall(F, px, step = 4, caps = null) {
     }
     const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
     if (area < 2 || area > MAX_AREA || bw > MAX_SIDE || bh > MAX_SIDE) continue;
+    F.blobs++;
     const fill = area / (bw * bh);
     if (fill < 0.28) continue;
     if (caps && inBody(caps, sx / area, sy / area)) continue;
@@ -93,6 +96,11 @@ export function findBall(F, px, step = 4, caps = null) {
     const s = 0.25 + 0.5 * col + 0.15 * bright + 0.1 * fill;
     out.push([sx / area / w, sy / area / h, Math.sqrt(area / Math.PI) / BALL_W, s]);
   }
+  // 카메라가 흔들리면 배경 무늬가 온통 '작고 움직이는 점'이 된다. 고정해서 찍은 영상은 장면마다 이런 덩어리가 45개를 넘지 않았고,
+  // 손에 들고 찍은 영상은 50~1200개였다. 이런 장면에서는 공을 찾지 않는다(배경이 공·바운드로 잘못 잡힌다).
+  F.hot = F.blobs > MAX_BLOBS ? (F.hot || 0) + 1 : 0; // 한 장면만 튄 것은 넘어간다(두 장면 연달아, 또는 아주 많을 때만)
+  F.shaky = F.hot >= 2 || F.blobs > MAX_BLOBS * 2.5;
+  if (F.shaky) return [];
   out.sort((p, q) => q[3] - p[3]);
   return out.slice(0, BALL_K);
 }
@@ -208,22 +216,58 @@ function trackAt(tr, time) {
   return [lerp(tr.x[i], tr.x[i + 1], k), lerp(tr.y[i], tr.y[i + 1], k)];
 }
 
-// 궤적 한 줄에서 바운드(화면에서 내려오다가 올라가는 꺾임)를 찾는다. 돌려주는 값: { t, x, y, kink } 목록
+// 궤적 한 줄에서 바운드를 찾는다. 돌려주는 값: { t, x, y, kink } 목록
+// 뒤에서 찍으면 공이 카메라 쪽으로 다가오므로, 튄 뒤에도 화면에서는 계속 내려가는 일이 많다(실외 영상 6편에서 대부분).
+// 그래서 "내려가다 올라감"이 아니라 "내려가던 빠르기가 갑자기 줄어듦"을 찾는다. 날아가는 공은 중력 때문에 화면에서 점점 빨리 내려갈 뿐,
+// 갑자기 느려지는 것은 바닥에 튈 때(와 라켓에 맞을 때)뿐이다.
+export const BNC = { va: 0.12, drop: 0.25, frac: 0.45, straight: 0.7, run: 0.03 };
+// 궤적의 a~b번째 점이 얼마나 곧게 갔나: [곧은 정도(벌어진 거리 ÷ 간 길이), 벌어진 거리].
+// 사람(맞은편 상대)에 붙어 제자리에서 떠는 점은 곧은 정도가 낮다. 진짜 공은 튀기 전에도 뒤에도 곧게 간다.
+function runOf(tr, a, b) {
+  a = Math.max(0, a); b = Math.min(tr.t.length - 1, b);
+  let path = 0; for (let i = a + 1; i <= b; i++) path += Math.hypot(tr.x[i] - tr.x[i - 1], tr.y[i] - tr.y[i - 1]);
+  const net = Math.hypot(tr.x[b] - tr.x[a], tr.y[b] - tr.y[a]);
+  return [path > 0 ? net / path : 0, net];
+}
+const goodRun = (tr, a, b) => { const [st, net] = runOf(tr, a, b); return st >= BNC.straight && net >= BNC.run; };
 function bouncesOf(tr) {
   const m = tr.t.length, out = [];
+  const kinkAt = (i) => {
+    if (i < 2 || i > m - 3) return null;
+    const da = tr.t[i] - tr.t[i - 2], db = tr.t[i + 2] - tr.t[i];
+    if (da > 0.25 || db > 0.25) return null; // 띄엄띄엄 보인 자리는 빠르기를 믿을 수 없다(끊긴 자리는 gapBounce가 맡는다)
+    const va = (tr.y[i] - tr.y[i - 2]) / da, vb = (tr.y[i + 2] - tr.y[i]) / db;
+    if (!(va > BNC.va && va - vb > Math.max(BNC.drop, BNC.frac * va))) return null;
+    return { va, vb, k: va - vb };
+  };
   for (let i = 2; i < m - 2; i++) {
-    // 앞 두 구간과 뒤 두 구간의 세로 속도
-    const va = (tr.y[i] - tr.y[i - 2]) / (tr.t[i] - tr.t[i - 2]), vb = (tr.y[i + 2] - tr.y[i]) / (tr.t[i + 2] - tr.t[i]);
-    if (!(va > 0.12 && vb < -0.08)) continue;
-    if (tr.y[i] < tr.y[i - 1] || tr.y[i] < tr.y[i + 1]) continue; // 그 둘레에서 가장 낮은 점
-    // 내려오던 직선과 올라가는 직선이 만나는 때를 바운드 시각으로 삼는다 (장면 사이까지)
-    const v1 = (tr.y[i - 1] - tr.y[i - 2]) / (tr.t[i - 1] - tr.t[i - 2] || 1), v2 = (tr.y[i + 2] - tr.y[i + 1]) / (tr.t[i + 2] - tr.t[i + 1] || 1);
+    if (!goodRun(tr, i - 4, i) || !goodRun(tr, i, i + 4)) continue;
+    // ① 내려가다 올라간 꺾임(옆에서 보였거나 높이 튄 공): 그 둘레에서 가장 낮은 점
+    const ua = (tr.y[i] - tr.y[i - 2]) / (tr.t[i] - tr.t[i - 2]), ub = (tr.y[i + 2] - tr.y[i]) / (tr.t[i + 2] - tr.t[i]);
+    if (ua > 0.12 && ub < -0.08 && tr.y[i] >= tr.y[i - 1] && tr.y[i] >= tr.y[i + 1]) {
+      const w1 = (tr.y[i - 1] - tr.y[i - 2]) / (tr.t[i - 1] - tr.t[i - 2] || 1), w2 = (tr.y[i + 2] - tr.y[i + 1]) / (tr.t[i + 2] - tr.t[i + 1] || 1);
+      let tu = tr.t[i];
+      if (w1 > 0 && w2 < 0) { const tc = (tr.y[i + 1] - tr.y[i - 1] + w1 * tr.t[i - 1] - w2 * tr.t[i + 1]) / (w1 - w2); if (tc > tr.t[i - 1] && tc < tr.t[i + 1]) tu = tc; }
+      out.push({ t: tu, x: tr.x[i], y: tr.y[i], kink: ua - ub, up: true, i });
+      continue;
+    }
+    // ② 내려가던 빠르기가 갑자기 줄어든 꺾임
+    const q = kinkAt(i);
+    if (!q) continue;
+    // 둘레에서 가장 크게 꺾인 점 하나만
+    const p = kinkAt(i - 1), n = kinkAt(i + 1);
+    if ((p && p.k > q.k) || (n && n.k >= q.k)) continue;
+    // 꺾임이 한 장면의 튐(잘못 이은 점) 때문이 아니어야 한다: 앞쪽 두 구간이 모두 내려가고 있었어야 한다
+    const v1 = (tr.y[i - 1] - tr.y[i - 2]) / (tr.t[i - 1] - tr.t[i - 2] || 1), v0 = (tr.y[i] - tr.y[i - 1]) / (tr.t[i] - tr.t[i - 1] || 1);
+    const v2 = (tr.y[i + 2] - tr.y[i + 1]) / (tr.t[i + 2] - tr.t[i + 1] || 1), v3 = (tr.y[i + 1] - tr.y[i]) / (tr.t[i + 1] - tr.t[i] || 1);
+    if (!(v1 > 0 && v0 > 0) || !(v2 < q.va - BNC.drop * 0.6 && v3 < q.va - BNC.drop * 0.6)) continue;
+    // 내려오던 직선과 튄 뒤의 직선이 만나는 때를 바운드 시각으로 삼는다 (장면 사이까지)
     let tb = tr.t[i];
-    if (v1 > 0 && v2 < 0) {
+    if (v1 > v2) {
       const tc = (tr.y[i + 1] - tr.y[i - 1] + v1 * tr.t[i - 1] - v2 * tr.t[i + 1]) / (v1 - v2);
       if (tc > tr.t[i - 1] && tc < tr.t[i + 1]) tb = tc;
     }
-    out.push({ t: tb, x: tr.x[i], y: tr.y[i], kink: va - vb, i });
+    if (!out.some((o) => Math.abs(o.t - tb) < 0.1)) out.push({ t: tb, x: tr.x[i], y: tr.y[i], kink: q.k, up: false, i });
   }
   return out;
 }
@@ -244,6 +288,7 @@ function gapBounce(A, B) {
   if (gap < 0.02 || gap > 0.5 || m < 3 || B.t.length < 3) return null;
   const [vxa, vya] = velAt(A, true), [vxb, vyb] = velAt(B, false);
   if (vya < 0.1 || vyb > vya - 0.15) return null;
+  if (!goodRun(A, m - 5, m - 1) || !goodRun(B, 0, 4)) return null;
   if (Math.abs(B.x[0] - (A.x[m - 1] + vxa * gap)) > 0.06 + 1.0 * Math.abs(vxa) * gap) return null; // 다가오는 공은 화면에서 점점 빨라지므로 넉넉히
   if (B.y[0] < A.y[m - 1] - 0.12 || B.y[0] > A.y[m - 1] + vya * gap + 0.05) return null; // 튄 뒤 자리는 끊긴 자리 높이 언저리여야 한다
   let t = (B.y[0] - A.y[m - 1] + vya * A.t[m - 1] - vyb * B.t[0]) / (vya - vyb);

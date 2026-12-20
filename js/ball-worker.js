@@ -13,5 +13,5 @@ onmessage = (e) => {
     c = findBall(F, ctx.getImageData(0, 0, w, h).data, 4, caps);
   } catch (err) { c = null; }
   try { bmp.close(); } catch (err) { /* 이미 닫힘 */ }
-  postMessage({ id, c });
+  postMessage({ id, c, shaky: !!(F && F.shaky) });
 };

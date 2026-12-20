@@ -55,6 +55,10 @@ export function prepState(s, an) {
 // 다음 공을 치기 전에 다 들을 수 있게 1초 남짓으로 줄인다: "80점, 어깨 더 돌려요." 샷 이름(포핸드·백핸드·서브)은 말하지 않는다(2026-12-20 사용자 결정).
 // 자세 항목(어깨 회전·꼬임·팔꿈치·피니시)을 먼저 보고, 자세가 다 좋을 때만 속도를 말한다.
 // 속도 점수는 "그날 가장 빠른 스윙"과 견준 값이라 치는 도중에는 계속 바뀌기 때문이다.
+// 말로 짚지 않는 항목. 속도·힘은 그날 최고와 견준 값이라 치는 도중 계속 바뀐다.
+// 꼬임(테이크백 때 어깨가 골반보다 더 돈 각도)은 선수도 기준이 +10° 안팎이라 측정 오차(±10°)와 구별되지 않고,
+// "골반은 잡아요"라는 말은 '테이크백은 함께 돌고, 스윙은 골반이 먼저'라는 실제 지도와 어긋난다(2026-12-20 사용자 지적). 점수에는 그대로 둔다.
+const QUIET = new Set(['speed', 'power', 'twist']);
 export function coachLine(s, prev, an) {
   if (!s || s.lowConf || !Number.isFinite(s.score)) return null;
   // 몸이 거의 돌지 않은 움직임(준비 동작·공 줍기)은 스윙으로 잡혔더라도 말하지 않는다. 측정한 초보자 스윙도 47° 이상은 돌았다.
@@ -64,14 +68,18 @@ export function coachLine(s, prev, an) {
   const say = (msg) => `${head}, ${msg}.`;
   // 준비가 늦으면 자세가 함께 무너지므로 준비를 먼저 말한다. 다만 연달아 늦을 때는 두 번째부터 자세 이야기도 번갈아 한다.
   const prep = prepState(s, an), prepPrev = prev ? prepState(prev, an) : null;
-  const weak0 = s.checks.some((c) => !c.hidden && c.score < 0.8 && c.key !== 'speed' && c.key !== 'power');
+  const weak0 = s.checks.some((c) => !c.hidden && c.score < 0.8 && !QUIET.has(c.key));
   if (prep && prep.late && !(prepPrev && prepPrev.late && weak0)) return say(prep.by === 'bounce' ? '바운드 전에 준비' : '준비 더 일찍');
   if (prep && !prep.late && prepPrev && prepPrev.late && !weak0) return say('준비 좋아졌어요');
   // 타점 타이밍(타구음 기준): 소리가 평소보다 일찍 났으면 스윙이 다 나오기 전에 맞은 것(밀린 타점), 늦게 났으면 스윙이 지나간 뒤 맞은 것.
   // 같은 말을 연달아 하지 않게, 바로 앞 스윙에서도 같은 쪽이었으면 자세 이야기로 넘어간다.
   const off = s.timing && s.timing.off, offPrev = prev && prev.timing && prev.timing.off;
   if (off && !(offPrev === off && weak0)) return say(off === 'early' ? '스윙 더 일찍' : '공 더 기다려요');
-  const weak = s.checks.filter((c) => !c.hidden && c.score < 0.8 && c.key !== 'speed' && c.key !== 'power').sort((x, y) => (1 - y.score) * y.weight - (1 - x.score) * x.weight)[0];
+  const weakOf = (x) => x.checks.filter((c) => !c.hidden && c.score < 0.8 && !QUIET.has(c.key)).sort((p, q) => (1 - q.score) * q.weight - (1 - p.score) * p.weight);
+  // 같은 말을 연달아 하지 않는다: 바로 앞 스윙에서도 같은 항목이 가장 약했고 나아지지 않았으면, 이번에는 그다음으로 약한 항목을 말한다.
+  const weaks = weakOf(s), prevWeak = prev ? weakOf(prev)[0] : null;
+  const same = weaks[0] && prevWeak && prevWeak.key === weaks[0].key && !(weaks[0].score > prevWeak.score + 0.1);
+  const weak = same && weaks[1] ? weaks[1] : weaks[0];
   if (!weak) return s.checks.some((c) => (c.key === 'speed' || c.key === 'power') && !c.hidden && c.score < 0.8) ? say('더 빠르게') : say('좋아요');
   const before = prev ? prev.checks.find((c) => c.key === weak.key) : null;
   if (before && before.score < 0.8 && weak.score > before.score + 0.1) return say('좋아졌어요');
