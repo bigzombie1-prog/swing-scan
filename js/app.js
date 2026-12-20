@@ -3,7 +3,7 @@ import { analyze, ladderStat, newFrames, packFrames, unpackFrames, stateAt, inde
 import { STROKES } from './strokes.js';
 import { drawScan, drawResult, drawIdle, drawProgress, drawVideo } from './render.js';
 import * as store from './store.js';
-import { LEVELS, LADDER, PASS, SOURCES, BASIS, BASIS_NAME, STANDARDS } from './standards.js';
+import { LEVELS, LADDER, passOf, SOURCES, BASIS, BASIS_NAME, STANDARDS } from './standards.js';
 import { MISTAKE_NOTE } from './mistakes.js';
 import { openDecoder } from './decode.js';
 import { speak, hush, coachLine, closingLine, voiceSupported, spoken, prepState } from './coach.js';
@@ -201,7 +201,7 @@ async function loadVideo(blob, name, opts = {}) {
       else if (est && est.ok) applyLevel(fr, levelInfo('lines', est.roll, est));
       else fr.level = { applied: false, src: null, why: est ? est.why : 'few' };
     }
-    st.fr = fr; st.brightness = bright; st.causal = !!opts.live; st.rungLock = opts.rung || null; st.fromHistory = !!opts.id;
+    st.fr = fr; st.brightness = bright; st.handFlipped = false; st.causal = !!opts.live; st.rungLock = opts.rung || null; st.fromHistory = !!opts.id;
     st.sessionId = opts.id || Date.now(); st.date = opts.date || Date.now();
     // 타구음 확인용 소리: 실시간은 촬영 때 적어 둔 것, 그 밖에는 영상 파일에서 풀어 읽는다
     st.snd = opts.sound !== undefined ? opts.sound : await decodeSound(blob);
@@ -254,7 +254,7 @@ function reanalyze(doSave = true) {
   if (auto && st.rungLock) {
     // 실시간 촬영분: 촬영 때 말해 준 점수와 같도록 그때의 단계 기준을 그대로 쓴다
     const idx = LADDER.indexOf(st.rungLock), stat = ladderStat(st.an);
-    st.an.ladder = { auto: true, locked: true, idx, rung: st.rungLock, below: idx > 0 ? LADDER[idx - 1] : null, stat, cleared: stat >= PASS };
+    st.an.ladder = { auto: true, locked: true, idx, rung: st.rungLock, below: idx > 0 ? LADDER[idx - 1] : null, stat, cleared: stat >= passOf(st.stroke) };
   }
   if (st.an.ladder && st.an.swings.length >= 3 && !st.fromHistory) {
     const L = st.an.ladder;
@@ -272,6 +272,18 @@ function reanalyze(doSave = true) {
       if (stroke === st.stroke && hand === st.hand) continue;
       const a = analyze(st.fr, { stroke, hand, level: st.an.level, neutral: 'auto', causal: st.causal });
       if (a.summary && a.summary.avg >= base + (mixedNow ? 10 : 15) && a.swings.length >= Math.max(2, st.an.swings.length * 0.4) && (!st.suggest || a.summary.avg > st.suggest.avg)) st.suggest = { stroke, hand, avg: a.summary.avg };
+    }
+  }
+  // 손이 '자동'이고 동작을 포핸드나 백핸드로 정해 둔 불러온 영상: 반대 손으로 볼 때 뚜렷이 더 잘 맞으면(위와 같은 기준) 바로 그 손으로 바꾼다.
+  // 동작까지 '자동'이면 오른손 포핸드와 왼손 백핸드가 자세만으로는 구별되지 않아 손을 바꾸지 않는다. 실시간 촬영분은 촬영 중에 라켓을 보고 정했으므로 그대로 둔다.
+  if (st.handAuto && !st.causal && !st.fromHistory && !st.handFlipped && (st.stroke === 'forehand' || st.stroke === 'backhand')) {
+    const other = st.hand === 'R' ? 'L' : 'R', base = st.an.summary ? st.an.summary.avg : 0;
+    const a = analyze(st.fr, { stroke: st.stroke, hand: other, level: st.an.level, neutral: 'auto', causal: st.causal });
+    if (a.summary && a.summary.avg >= base + 15 && a.swings.length >= Math.max(2, st.an.swings.length * 0.4)) {
+      st.hand = other; localStorage.setItem('swingscan.hand', other); showHand();
+      st.handFlipped = true; // 한 영상에서 한 번만 (왔다 갔다 하지 않게)
+      toast(`${other === 'R' ? '오른손' : '왼손'}으로 보는 쪽이 더 잘 맞아 그렇게 채점했습니다`, 4000);
+      return reanalyze(doSave);
     }
   }
   // 포핸드·백핸드 한쪽으로만 보고 있는데 섞인 영상이면 '자동'을 권한다
@@ -733,9 +745,9 @@ function renderResult() {
     if (!ld) msg = `기준을 <b>${ro(lv.name)}</b> 고정했습니다. 위쪽 '기준'을 <b>단계 자동</b>으로 두면 내 단계의 바로 윗 단계 기준으로 채점합니다.`;
     else if (!Number.isFinite(stat)) msg = `스윙이 3개 이상이면 단계를 판정합니다. 지금은 <b>${lv.name}</b> 기준으로 채점했습니다.`;
     else if (ld.cleared && top) msg = `가장 높은 <b>선수</b> 기준까지 넘겼습니다(스윙 점수의 가운데 값 ${stat}점).`;
-    else if (ld.cleared) msg = `<b>${lv.name}</b> 기준을 넘겼습니다(가운데 값 ${stat}점 · 통과선 ${PASS}점). ${ld.locked && an.swings.length < 5 ? `스윙 5개 이상으로 한 번 더 넘기면 <b>${LEVELS[LADDER[idx + 1]].name}</b> 기준으로 올라갑니다.` : `다음 촬영부터 <b>${LEVELS[LADDER[idx + 1]].name}</b> 기준으로 봅니다.`}`;
-    else msg = `${ld.below ? `<b>${LEVELS[ld.below].name}</b> 단계를 넘겼고, ` : ''}지금은 <b>${lv.name}</b> 기준으로 채점합니다. 스윙 점수의 가운데 값이 <b>${stat}점</b>이고, <b>${PASS}점</b>을 넘기면 ${top ? '사다리를 다 오른 것입니다' : `<b>${LEVELS[LADDER[idx + 1]].name}</b> 기준으로 올라갑니다`}.${sm.weakest && sm.weakest.avg < 0.9 ? ` 가장 모자란 항목은 <b>${sm.weakest.short}</b>(달성 ${pctTxt(sm.weakest.avg)})입니다.` : ''}`;
-    return `<div class="card"><h3>내 단계</h3><div class="rungs">${chips}</div><p class="sub" style="margin:12px 0 0">${msg}</p><p class="sub" style="margin:8px 0 0">단계는 지금 재는 자세 항목(어깨 회전·꼬임·팔꿈치·속도·피니시)만으로 가립니다. 초보에서 중급까지는 잘 갈리지만 윗 단계일수록 구분이 무뎌지고, 실제 경기 수준(NTRP)과 같지는 않습니다.</p></div>`;
+    else if (ld.cleared) msg = `<b>${lv.name}</b> 기준을 넘겼습니다(가운데 값 ${stat}점 · 통과선 ${passOf(an.cfg.key)}점). ${ld.locked && an.swings.length < 5 ? `스윙 5개 이상으로 한 번 더 넘기면 <b>${LEVELS[LADDER[idx + 1]].name}</b> 기준으로 올라갑니다.` : `다음 촬영부터 <b>${LEVELS[LADDER[idx + 1]].name}</b> 기준으로 봅니다.`}`;
+    else msg = `${ld.below ? `<b>${LEVELS[ld.below].name}</b> 단계를 넘겼고, ` : ''}지금은 <b>${lv.name}</b> 기준으로 채점합니다. 스윙 점수의 가운데 값이 <b>${stat}점</b>이고, <b>${passOf(an.cfg.key)}점</b>을 넘기면 ${top ? '사다리를 다 오른 것입니다' : `<b>${LEVELS[LADDER[idx + 1]].name}</b> 기준으로 올라갑니다`}.${sm.weakest && sm.weakest.avg < 0.9 ? ` 가장 모자란 항목은 <b>${sm.weakest.short}</b>(달성 ${pctTxt(sm.weakest.avg)})입니다.` : ''}`;
+    return `<div class="card"><h3>내 단계</h3><div class="rungs">${chips}</div><p class="sub" style="margin:12px 0 0">${msg}</p><p class="sub" style="margin:8px 0 0">단계는 지금 재는 자세 항목(어깨 회전·팔꿈치·속도·피니시)만으로 가립니다. 초보에서 중급까지는 잘 갈리지만 윗 단계일수록 구분이 무뎌지고, 실제 경기 수준(NTRP)과 같지는 않습니다.</p></div>`;
   })();
   const stdTable = (key, list) => {
     const c2 = STROKES[key], b2 = BASIS[key][an.level], std2 = STANDARDS[key][an.level];
@@ -743,7 +755,7 @@ function renderResult() {
     const avgOf = (i) => { const v = list.filter((s) => !s.checks[i].hidden); return v.length ? v.reduce((a, s) => a + s.checks[i].score, 0) / v.length : NaN; };
     return `<p class="sub" style="margin:10px 0 6px">${mixed ? `<b style="color:var(--text)">${c2.name} ${list.length}개</b> · ` : ''}<span class="badge" style="border-color:${col};color:${col};margin-left:0">${BASIS_NAME[b2.kind]}</span> ${b2.text}</p>
     <div class="tbl-wrap"><table><thead><tr><th>항목</th><th>만점 구간</th><th>내 평균 달성</th></tr></thead><tbody style="cursor:default">${c2.checks
-      .map((c, i) => { const a = avgOf(i); return `<tr><td>${c.label(an.hand)}</td><td>${c.goal(std2)}</td><td class="${!Number.isFinite(a) ? '' : a >= 0.8 ? 'good' : a >= 0.5 ? 'warn' : 'bad'}">${Number.isFinite(a) ? pctTxt(a) : '가려짐'}</td></tr>`; }).join('')}</tbody></table></div>`;
+      .map((c, i) => { const a = avgOf(i); return `<tr><td>${c.label(an.hand)}</td><td>${c.goal(std2)}</td><td class="${!Number.isFinite(a) || !c.weight ? '' : a >= 0.8 ? 'good' : a >= 0.5 ? 'warn' : 'bad'}">${!c.weight ? '채점 제외' : Number.isFinite(a) ? pctTxt(a) : '가려짐'}</td></tr>`; }).join('')}</tbody></table></div>`;
   };
   const stdParts = mixed ? ['forehand', 'backhand'].map((k) => [k, an.swings.filter((s) => s.stroke === k)]).filter((x) => x[1].length) : [[cfg.key, an.swings]];
   const stdHtml = `<div class="card"><h3>채점 기준 · ${lv.name}</h3><p class="sub" style="margin-bottom:0">${lv.desc} 수준의 만점 구간입니다. 위쪽 '기준'에서 바꾸면 바로 다시 채점합니다.</p>

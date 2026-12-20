@@ -11,7 +11,13 @@ export const LEVELS = {
 };
 // 단계 사다리: 아래에서 위로. '자동'일 때는 평균 PASS점을 넘긴 단계의 바로 윗 단계 기준으로 채점한다.
 export const LADDER = ['intro', 'nov', 'mid', 'adv', 'coach', 'pro'];
-export const PASS = 85;
+// 꼬임을 채점에서 뺀 뒤(2026-12-20) 점수가 1~3점 올라 85점 그대로면 단계가 평균 한 단계 높게 나왔다(알맞은 단계 54% → 38%).
+// 90점으로 올리면 예전과 거의 같다(51%, 높게 나온 영상 24편으로 같음). 근거: research/tools/twist_ladder.mjs
+export const PASS = 90;
+// 서브에는 꼬임 항목이 없어 점수가 그대로다. 통과선만 90점으로 올리면 낮게 나오는 영상이 10 → 18편으로 늘어(검증 59편) 서브는 85점을 그대로 둔다.
+// 근거: research/validate/twist_pass2.mjs
+export const PASS_SERVE = 85;
+export const passOf = (stroke) => (stroke === 'serve' ? PASS_SERVE : PASS);
 // 만점 선을 잡은 방법 (2026-12-20 검증에서 다시 잡음)
 //  규칙을 만들 때 쓰지 않은 새 공개 영상 117편(초급·중급·상급·선수)을 주로 뒤에서 찍은 것으로 모아 같은 계산으로 쟀다.
 //  영상마다 스윙들의 가운데 값을 구하고, 그 수준 영상들의 아래쪽 40% 지점을 그 단계의 만점 선으로 삼았다

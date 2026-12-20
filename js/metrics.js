@@ -1,6 +1,6 @@
 // 관절 좌표 → 각도·속도 → 스윙 자동 구분 → 채점. 화면과 무관한 순수 계산.
 import { STROKES, GOOD, colorOf, clamp } from './strokes.js';
-import { STANDARDS, LEVELS, LADDER, PASS } from './standards.js';
+import { STANDARDS, LEVELS, LADDER, passOf } from './standards.js';
 import { findMistakes } from './mistakes.js';
 
 const D = 180 / Math.PI;
@@ -496,7 +496,7 @@ export function analyze(fr, opts = {}) {
   // rungHint(지난번 단계)부터 위아래로 찾아 계산 횟수를 줄인다.
   if (opts.level === 'auto') {
     const at = (i) => analyze(fr, { ...opts, level: LADDER[i] });
-    const ok = (a) => ladderStat(a) >= PASS;
+    const ok = (a) => ladderStat(a) >= (opts.pass ?? passOf(opts.stroke)); // opts.pass: 검증 도구가 통과선을 바꿔 가며 잴 때만 쓴다
     let i = Math.max(0, Math.min(LADDER.length - 1, opts.rungHint ?? 0)), an = at(i);
     if (ok(an)) while (i < LADDER.length - 1) { i++; an = at(i); if (!ok(an)) break; }
     else while (i > 0) { const lower = at(i - 1); if (ok(lower)) break; i--; an = lower; }
@@ -609,14 +609,14 @@ export function analyze(fr, opts = {}) {
     const cfgK = mixed ? STROKES[s.stroke] : cfg, stdK = mixed ? STANDARDS[s.stroke][level] : std;
     // 몸에 가려 안 보인 항목은 채점에서 뺀다. 다만 보인 항목의 배점이 40점에 못 미치면 빼지 않고 '신뢰도 낮음'으로 표시한다.
     const HID = 0.5;
-    const seenW = cfgK.checks.reduce((a, c) => a + ((s.vis[c.key] ?? 1) >= HID ? c.weight : 0), 0);
+    const seenW = cfgK.checks.reduce((a, c) => a + ((s.vis[c.key] ?? 1) >= HID ? (c.seen ?? c.weight) : 0), 0); // seen: 채점은 안 하지만 '보였는가'를 셀 때는 예전 몫 그대로
     s.blind = seenW < 40;
     s.checks = cfgK.checks.map((c) => {
       const value = c.value(s), score = c.score(value, stdK);
       const hidden = !s.blind && (s.vis[c.key] ?? 1) < HID;
       if (!hidden) { total += score * c.weight; wsum += c.weight; }
       const at = c.reveal === 'take' ? Math.max(s.tTake, s.tI - 0.12) : c.reveal === 'impact' ? s.tI + 0.04 : s.tScore;
-      return { key: c.key, label: c.label(hand), short: c.short, value, text: hidden ? '가려짐' : c.text(value), score, hidden, color: hidden ? 'skip' : colorOf(score), at, weight: c.weight };
+      return { key: c.key, label: c.label(hand), short: c.short, value, text: hidden ? '가려짐' : c.text(value), score, hidden, color: hidden || !c.weight ? 'skip' : colorOf(score), at, weight: c.weight };
     });
     s.score = Math.round((total / wsum) * 100);
     // 가장 손해가 큰 항목으로 한 줄 코칭
@@ -652,7 +652,7 @@ function summarize(an) {
     tip: c.tip(swings[bestIdx], hand),
   }));
   const ranked = [...per].sort((a, b) => b.loss - a.loss);
-  const weak = ranked.filter((p) => p.avg < 0.9).slice(0, 2);
+  const weak = ranked.filter((p) => p.avg < 0.9 && p.loss > 0).slice(0, 2); // 채점하지 않는 항목(배점 0)은 숙제로 내지 않는다
   const homework = weak.map((p) => p.tip);
   const sp = swings.map((s) => s.peakSpeed);
   const m = mean(sp), sd = Math.sqrt(mean(sp.map((v) => (v - m) ** 2)));
