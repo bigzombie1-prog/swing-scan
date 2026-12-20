@@ -12,68 +12,69 @@ export const LEVELS = {
 // 단계 사다리: 아래에서 위로. '자동'일 때는 평균 PASS점을 넘긴 단계의 바로 윗 단계 기준으로 채점한다.
 export const LADDER = ['intro', 'nov', 'mid', 'adv', 'coach', 'pro'];
 export const PASS = 85;
-// 만점 선을 잡은 방법
-//  선수   = 선수 스윙들의 가운데 값(중앙값)
-//  코치   = 코치 스윙을 잰 값이 믿을 만하면 그 값(아래쪽 1/4 지점), 아니면 선수의 아래쪽 1/4 지점
-//  상급자 = 선수의 아래쪽 1/10 지점(선수가 가장 덜 돌았을 때 수준). 깨끗한 상급자 표본을 구하지 못해 추정값이다.
-//  입문·초급·중급 = 초보자 영상 8편에서 잰 어깨 회전(영상별 47~91°)과 서브 어깨 기울기(1~9°)를 바탕으로,
-//                   그 범위의 아래·가운데·위를 상급자 선까지 고르게 이은 추정값이다.
+// 만점 선을 잡은 방법 (2026-12-20 검증에서 다시 잡음)
+//  규칙을 만들 때 쓰지 않은 새 공개 영상 117편(초급·중급·상급·선수)을 주로 뒤에서 찍은 것으로 모아 같은 계산으로 쟀다.
+//  영상마다 스윙들의 가운데 값을 구하고, 그 수준 영상들의 아래쪽 40% 지점을 그 단계의 만점 선으로 삼았다
+//  (입문 = 초급 영상의 아래쪽 15% 지점, 코치 = 상급과 선수의 중간). 가운데 값과 분위수를 써서 자세가 특이한 몇 사람에게 끌려가지 않는다.
+//  speed = 그 영상에서 가장 빨랐던 스윙 대비 비율(꾸준함), power = 손목 최고 속도(m/s).
+//  팔꿈치는 수준을 가르지 못해(선수끼리도 편 팔·굽힌 팔이 갈림) 구간은 그대로 두고 배점만 5점으로 낮췄다.
+//  다시 재는 도구: research/validate/ (pipeline.py → tune2.mjs → final_eval.mjs)
 export const STANDARDS = {
   forehand: {
-    intro: { turn: [30, 60], twist: [-6, 3], elbow: [95, 170] },
-    nov: { turn: [35, 75], twist: [-4, 5], elbow: [100, 165] },
-    mid: { turn: [40, 90], twist: [-2, 8], elbow: [105, 160] },
-    adv: { turn: [40, 102], twist: [0, 10], elbow: [105, 160] },
-    coach: { turn: [40, 115], twist: [0, 14], elbow: [105, 160] },
-    pro: { turn: [40, 122], twist: [0, 17], elbow: [105, 160] },
+    intro: { turn: [30, 65], twist: [-10, -3], elbow: [95, 170], speed: [0.35, 0.56], power: [1.6, 3.0] },
+    nov: { turn: [35, 75], twist: [-8, 1], elbow: [100, 165], speed: [0.35, 0.65], power: [1.8, 3.2] },
+    mid: { turn: [40, 85], twist: [-7, 2], elbow: [105, 160], speed: [0.35, 0.68], power: [2.1, 3.9] },
+    adv: { turn: [40, 88], twist: [-6, 4], elbow: [105, 160], speed: [0.35, 0.71], power: [2.4, 4.3] },
+    coach: { turn: [40, 89], twist: [-5, 7], elbow: [105, 160], speed: [0.35, 0.76], power: [2.4, 4.4] },
+    pro: { turn: [40, 90], twist: [-4, 10], elbow: [105, 160], speed: [0.35, 0.81], power: [2.5, 4.5] },
   },
   backhand: {
-    intro: { turn: [30, 62], twist: [-6, 3], elbow: [90, 180] },
-    nov: { turn: [35, 78], twist: [-4, 5], elbow: [95, 178] },
-    mid: { turn: [40, 93], twist: [-2, 7], elbow: [100, 175] },
-    adv: { turn: [40, 106], twist: [0, 9], elbow: [100, 175] },
-    coach: { turn: [40, 118], twist: [0, 12], elbow: [100, 175] },
-    pro: { turn: [40, 126], twist: [0, 15], elbow: [100, 175] },
+    intro: { turn: [30, 68], twist: [-10, -4], elbow: [90, 180], speed: [0.35, 0.47], power: [1.1, 2.0] },
+    nov: { turn: [35, 78], twist: [-8, -2], elbow: [95, 178], speed: [0.35, 0.55], power: [1.6, 2.9] },
+    mid: { turn: [40, 88], twist: [-7, 0], elbow: [100, 175], speed: [0.35, 0.58], power: [2.0, 3.6] },
+    adv: { turn: [40, 92], twist: [-6, 1], elbow: [100, 175], speed: [0.35, 0.65], power: [2.0, 3.6] },
+    coach: { turn: [40, 105], twist: [-5, 1.5], elbow: [100, 175], speed: [0.35, 0.69], power: [2.1, 3.8] },
+    pro: { turn: [40, 120], twist: [-4, 2], elbow: [100, 175], speed: [0.35, 0.73], power: [2.2, 4.0] },
   },
   serve: {
-    intro: { tilt: [0, 6], knee: [176, 158], elbow: [105, 125] },
-    nov: { tilt: [2, 9], knee: [174, 148], elbow: [110, 130] },
-    mid: { tilt: [4, 13], knee: [172, 138], elbow: [115, 135] },
-    adv: { tilt: [5, 17], knee: [170, 130], elbow: [120, 140] },
-    coach: { tilt: [5, 21], knee: [170, 120], elbow: [120, 145] },
-    pro: { tilt: [5, 26], knee: [170, 111], elbow: [120, 150] },
+    intro: { tilt: [0, 20], knee: [176, 137], elbow: [105, 125], speed: [0.35, 0.74], power: [2.1, 3.9] },
+    nov: { tilt: [2, 22], knee: [174, 127], elbow: [110, 130], speed: [0.35, 0.80], power: [2.2, 4.1] },
+    mid: { tilt: [4, 26], knee: [172, 118], elbow: [115, 135], speed: [0.35, 0.83], power: [2.4, 4.3] },
+    adv: { tilt: [5, 31], knee: [170, 102], elbow: [120, 140], speed: [0.35, 0.84], power: [2.8, 5.0] },
+    coach: { tilt: [5, 32], knee: [170, 100], elbow: [120, 145], speed: [0.35, 0.85], power: [2.8, 5.1] },
+    pro: { tilt: [5, 33], knee: [170, 98], elbow: [120, 150], speed: [0.35, 0.86], power: [2.9, 5.2] },
   },
 };
-// 칸마다 근거가 얼마나 단단한지. kind: measured(직접 잰 값) · partial(일부만 잰 값) · estimated(선수 값에서 낮춰 잡은 추정)
+// 칸마다 근거가 얼마나 단단한지. kind: measured(직접 잰 값) · partial(일부만 잰 값) · estimated(추정)
+// 수준 표시는 영상 제목·채널 설명을 따랐으므로(직접 확인한 등급이 아님) 한두 단계의 오차가 섞여 있다.
 export const BASIS = {
   forehand: {
-    pro: { kind: 'measured', n: 57, text: '선수 연습 영상의 포핸드 57개를 잰 값' },
-    coach: { kind: 'partial', n: 5, text: '어깨 회전은 코치 포핸드 5개를 잰 값, 꼬임은 선수 분포의 아래쪽 1/4 지점' },
-    adv: { kind: 'estimated', n: 0, text: '선수 분포의 아래쪽 1/10 지점으로 잡은 추정값' },
-    mid: { kind: 'estimated', n: 0, text: '초보자 영상과 상급자 선 사이를 이은 추정값' },
-    nov: { kind: 'estimated', n: 0, text: '초보자 영상 8편(스윙 253개)의 가운데 수준으로 잡은 추정값' },
-    intro: { kind: 'estimated', n: 0, text: '초보자 영상 8편(스윙 253개)의 아래쪽 수준으로 잡은 추정값' },
+    pro: { kind: 'measured', n: 123, text: '선수 영상 10편의 포핸드 123개를 잰 값' },
+    coach: { kind: 'estimated', n: 0, text: '상급자 선과 선수 선의 중간으로 잡은 추정값' },
+    adv: { kind: 'measured', n: 151, text: '상급자(NTRP 4.5 안팎) 영상 16편의 포핸드 151개를 잰 값' },
+    mid: { kind: 'measured', n: 149, text: '중급자(NTRP 3.5 안팎) 영상 16편의 포핸드 149개를 잰 값' },
+    nov: { kind: 'measured', n: 121, text: '초급자 영상 15편의 포핸드 121개를 잰 값' },
+    intro: { kind: 'partial', n: 121, text: '초급자 영상 15편 가운데 아래쪽 수준으로 잡은 값' },
   },
   backhand: {
-    pro: { kind: 'partial', n: 9, text: '선수 백핸드 9개를 잰 값(표본이 적음)' },
-    coach: { kind: 'estimated', n: 0, text: '선수 값을 포핸드와 같은 비율로 낮춘 추정값' },
-    adv: { kind: 'estimated', n: 0, text: '선수 값을 포핸드와 같은 비율로 낮춘 추정값' },
-    mid: { kind: 'estimated', n: 0, text: '초보자 영상과 상급자 선 사이를 이은 추정값' },
-    nov: { kind: 'estimated', n: 0, text: '초보자 영상 8편(스윙 253개)의 가운데 수준으로 잡은 추정값' },
-    intro: { kind: 'estimated', n: 0, text: '초보자 영상 8편(스윙 253개)의 아래쪽 수준으로 잡은 추정값' },
+    pro: { kind: 'measured', n: 107, text: '선수 영상 12편의 백핸드 107개를 잰 값' },
+    coach: { kind: 'estimated', n: 0, text: '상급자 선과 선수 선의 중간으로 잡은 추정값' },
+    adv: { kind: 'measured', n: 87, text: '상급자(NTRP 4.5 안팎) 영상 12편의 백핸드 87개를 잰 값' },
+    mid: { kind: 'measured', n: 101, text: '중급자(NTRP 3.5 안팎) 영상 16편의 백핸드 101개를 잰 값' },
+    nov: { kind: 'measured', n: 68, text: '초급자 영상 14편의 백핸드 68개를 잰 값' },
+    intro: { kind: 'partial', n: 68, text: '초급자 영상 14편 가운데 아래쪽 수준으로 잡은 값' },
   },
   serve: {
-    pro: { kind: 'measured', n: 10, text: '선수 서브 10개를 잰 값(느린 화면)' },
-    coach: { kind: 'estimated', n: 0, text: '선수 분포의 아래쪽 1/4 지점으로 잡은 추정값' },
-    adv: { kind: 'estimated', n: 0, text: '선수 값에서 한 단계 더 낮춘 추정값' },
-    mid: { kind: 'estimated', n: 0, text: '초보자 영상과 상급자 선 사이를 이은 추정값' },
-    nov: { kind: 'estimated', n: 0, text: '초보자 영상 8편(스윙 253개)의 가운데 수준으로 잡은 추정값' },
-    intro: { kind: 'estimated', n: 0, text: '초보자 영상 8편(스윙 253개)의 아래쪽 수준으로 잡은 추정값' },
+    pro: { kind: 'measured', n: 105, text: '선수 영상 13편의 서브 105개를 잰 값' },
+    coach: { kind: 'estimated', n: 0, text: '상급자 선과 선수 선의 중간으로 잡은 추정값' },
+    adv: { kind: 'measured', n: 112, text: '상급자(NTRP 4.5 안팎) 영상 12편의 서브 112개를 잰 값' },
+    mid: { kind: 'measured', n: 129, text: '중급자(NTRP 3.5 안팎) 영상 16편의 서브 129개를 잰 값' },
+    nov: { kind: 'measured', n: 127, text: '초급자 영상 18편의 서브 127개를 잰 값' },
+    intro: { kind: 'partial', n: 127, text: '초급자 영상 18편 가운데 아래쪽 수준으로 잡은 값' },
   },
 };
 export const BASIS_NAME = { measured: '측정', partial: '일부 측정', estimated: '추정' };
 export const SOURCES = [
-  '공개된 투어 선수 연습·느린 화면 영상 7편(포핸드 57 · 백핸드 9 · 서브 10개)',
-  '코치 시범 촬영분 1편(포핸드 5개)',
-  '공개된 초보자 영상 8편(스윙 253개): 입문·초급·중급 선을 잡는 데 씀',
+  '공개 영상 117편(초급·중급·상급·선수, 주로 뒤에서 찍은 것)에서 잰 포핸드 544 · 백핸드 363 · 서브 473개: 2026-12-20 검증',
+  '처음 규칙을 만들 때 쓴 영상(선수 7편 · 코치 1편 · 초보자 8편)은 검증에 쓰지 않았다',
 ];

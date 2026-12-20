@@ -27,19 +27,19 @@
     <label class="mini" title="자동: 내 단계의 바로 윗 단계 기준으로 채점합니다">기준 <select id="selLevel" aria-label="채점 기준"><option value="auto">단계 자동</option><option value="intro">입문</option><option value="nov">초급</option><option value="mid">중급</option><option value="adv">상급자</option><option value="coach">코치</option><option value="pro">선수</option></select></label>
   </div>
   <div class="acts">
-    <button class="btn primary" id="btnFile">영상 올리기</button>
-    <button class="btn" id="btnCam">카메라 실시간</button>
+    <button class="btn primary" id="btnCam" title="카메라를 켜고 실시간 코치를 시작합니다. 끝내기를 누를 때까지 계속 찍습니다.">연습 시작</button>
+    <button class="btn" id="btnFile" title="이 기기에 있는 영상 파일을 골라 분석합니다. 영상은 어디에도 전송되지 않습니다.">영상 불러오기</button>
     <button class="btn toggle" id="btnFace" title="셀카: 화면 쪽 카메라로 찍어 치면서 화면을 볼 수 있습니다. 후면: 화질이 더 좋습니다.">후면 카메라</button>
     <button class="btn toggle" id="btnVoice" title="실시간 촬영 중 스윙이 끝날 때마다 이어폰으로 말해 줍니다">음성 코치 켬</button>
     <button class="btn toggle" id="btnMic" title="실시간 촬영 때 소리도 함께 녹음해 타구음을 확인합니다. 블루투스 이어폰에서 코치 목소리가 뭉개지면 끄세요.">소리 녹음 켬</button>
     <button class="btn" id="btnInstallTop" hidden>앱 설치</button>
-    <label class="mini">목표 <select id="selTarget"><option value="3">3개</option><option value="6" selected>6개</option><option value="10">10개</option><option value="0">계속</option></select></label>
   </div>
   <input type="file" id="file" accept="video/*" hidden>
 </header>
 
 <main>
   <section class="stage">
+    <button class="btn primary again" id="btnAgain" hidden>다시 연습 시작</button>
     <div class="phone" id="phone">
       <canvas id="cv" width="1080" height="1920"></canvas>
       <canvas id="draw" width="1080" height="1920"></canvas>

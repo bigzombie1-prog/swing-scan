@@ -52,7 +52,7 @@ function drawPanel(ctx, st) {
   // 섞인 영상에서는 지금 스윙이 포핸드인지 백핸드인지를 제목으로 보여 준다
   T(ctx, cfg.mixed && s && s.stroke ? s.stroke.toUpperCase() : cfg.title, 44, 92, 66, C.text, 800);
   const total = live ? Math.max(target || 0, swings.length) : swings.length;
-  const numTxt = live && !s ? `스윙 대기 중 · 목표 ${total}개` : `스윙 ${s ? s.n : 0} / ${total}`;
+  const numTxt = live && !s ? '스윙 대기 중' : live && !target ? `스윙 ${s ? s.n : 0}개째` : `스윙 ${s ? s.n : 0} / ${total}`;
   T(ctx, `${an.quality && an.quality.view ? `${an.quality.view}에서 촬영` : cfg.camera} · ${numTxt} · ${LEVELS[an.level].name} 기준`, 46, 134, 25, C.muted, 500);
   if (cur.scored) {
     T(ctx, String(s.score), 600, 104, 96, C.gold, 800, 'right');
@@ -176,7 +176,7 @@ function drawPanel(ctx, st) {
   T(ctx, '채점', 1036, 566, 19, C.muted, 500, 'right');
   const rows = s ? s.checks : cfg.checks.map((c) => ({ label: c.label(an.hand), at: Infinity }));
   rows.forEach((c, k) => {
-    const y = 604 + k * 34, on = time >= c.at;
+    const y = 604 + k * (rows.length > 5 ? 30 : 34), on = time >= c.at;
     ctx.fillStyle = on ? colorOf(c.color) : C.dim;
     ctx.fillRect(630, y - 16, 16, 16);
     T(ctx, c.label, 658, y, 22, on ? C.text : C.dim, 500);

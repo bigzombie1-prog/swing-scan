@@ -1,11 +1,11 @@
 // 설치형 앱용 서비스 워커.
 // 화면·코드(html/css/js)는 항상 새것을 먼저 받고, 안 되면 저장해 둔 것을 쓴다(예전 코드가 남지 않게).
 // 큰 파일(인식 모델·wasm)은 한 번 받으면 저장해 둔 것을 쓴다(코트처럼 신호가 약한 곳에서도 열리게).
-const SHELL = 'swingscan-shell-v1';
+const SHELL = 'swingscan-shell-v2';
 const BIG = 'swingscan-vendor-v1';
 const FILES = [
   './', 'index.html', 'manifest.webmanifest', 'css/app.css',
-  'js/app.js', 'js/coach.js', 'js/decode.js', 'js/metrics.js', 'js/mistakes.js', 'js/pose.js', 'js/pwa.js',
+  'js/app.js', 'js/coach.js', 'js/decode.js', 'js/level.js', 'js/metrics.js', 'js/mistakes.js', 'js/pose.js', 'js/pwa.js',
   'js/render.js', 'js/sound.js', 'js/standards.js', 'js/store.js', 'js/strokes.js',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
 ];

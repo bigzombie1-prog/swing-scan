@@ -2,7 +2,6 @@
 // 브라우저에 들어 있는 음성 합성을 쓰므로 인터넷이 없어도 되고, 소리는 기기 밖으로 나가지 않는다.
 
 import { STROKES } from './strokes.js';
-import { LEVELS } from './standards.js';
 
 const synth = typeof window !== 'undefined' ? window.speechSynthesis : null;
 export const voiceSupported = !!synth && typeof SpeechSynthesisUtterance !== 'undefined';
@@ -26,35 +25,52 @@ export function speak(text) {
     synth.cancel();
     const u = new SpeechSynthesisUtterance(text);
     u.lang = 'ko-KR'; if (voice) u.voice = voice;
-    u.rate = 1.15; u.pitch = 1; u.volume = 1;
+    u.rate = 1.3; u.pitch = 1; u.volume = 1;
     setTimeout(() => synth.speak(u), 60); // 끊은 직후 바로 말하면 묻히는 브라우저가 있다
   } catch (e) { /* 소리가 안 나도 분석은 계속한다 */ }
 }
 export function hush() { if (voiceSupported) try { synth.cancel(); } catch (e) { /* 무시 */ } }
 
-const NAME = { forehand: '포핸드', backhand: '백핸드', serve: '서브' };
-const plain = (t) => t.replace(/\s*→\s*/g, '. ').replace(/\s*·\s*/g, ', ');
+// 준비 타이밍: 어깨 회전을 거의 끝낸(80%) 때부터 임팩트까지 남은 시간.
+// 공개 영상에서 잰 값은 보통 0.5~0.8초, 아래쪽 10%가 0.25~0.35초였다. 공을 아직 보지 않으므로 "절대 0.3초 미만"이거나
+// "내 평소(그때까지 가운데 값)의 60%에 못 미치면서 0.45초 미만"일 때만 늦었다고 본다.
+const LATE_ABS = 0.3, LATE_REL = 0.6, LATE_CAP = 0.45;
+const leadOf = (s) => (s && s.stroke !== 'serve' && !s.lowConf && s.foot && Number.isFinite(s.foot.lead) && !(s.vis && s.vis.turn < 0.5) && !(s.take < 35) ? s.foot.lead : NaN);
+export function prepState(s, an) {
+  const lead = leadOf(s);
+  if (!Number.isFinite(lead) || an.cfg.key === 'serve') return null;
+  const prior = an.swings.filter((x) => x.tI < s.tI).map(leadOf).filter(Number.isFinite).sort((a, b) => a - b);
+  const usual = prior.length >= 3 ? prior[prior.length >> 1] : NaN;
+  const late = lead < LATE_ABS || (Number.isFinite(usual) && lead < usual * LATE_REL && lead < LATE_CAP);
+  return { lead, usual, late };
+}
 
-// 스윙 하나에 대한 한 문장. prev: 같은 동작의 바로 앞 스윙(없으면 null), an: 그 시점의 분석 결과
-// 자세 항목(어깨 회전·꼬임·팔꿈치·피니시)을 먼저 말하고, 자세가 다 좋을 때만 속도를 말한다.
+// 스윙 하나에 대한 한마디. prev: 같은 동작의 바로 앞 스윙(없으면 null), an: 그 시점의 분석 결과
+// 다음 공을 치기 전에 다 들을 수 있게 1초 남짓으로 줄인다: 고칠 점을 먼저, 점수는 뒤에. 포핸드·백핸드 같은 샷 이름은 말하지 않는다.
+// 자세 항목(어깨 회전·꼬임·팔꿈치·피니시)을 먼저 보고, 자세가 다 좋을 때만 속도를 말한다.
 // 속도 점수는 "그날 가장 빠른 스윙"과 견준 값이라 치는 도중에는 계속 바뀌기 때문이다.
 export function coachLine(s, prev, an) {
   if (!s || s.lowConf || !Number.isFinite(s.score)) return null;
   // 몸이 거의 돌지 않은 움직임(준비 동작·공 줍기)은 스윙으로 잡혔더라도 말하지 않는다. 측정한 초보자 스윙도 47° 이상은 돌았다.
   if (s.stroke !== 'serve' && an.cfg.key !== 'serve' && Number.isFinite(s.take) && s.take < 35) return null;
-  const mixed = !!an.cfg.mixed, cfg = mixed ? STROKES[s.stroke] : an.cfg;
-  const head = `${mixed && NAME[s.stroke] ? NAME[s.stroke] + ' ' : ''}${s.score}점.`;
-  const weak = s.checks.filter((c) => !c.hidden && c.score < 0.8 && c.key !== 'speed').sort((x, y) => (1 - y.score) * y.weight - (1 - x.score) * x.weight)[0];
-  if (!weak) return s.checks.some((c) => c.key === 'speed' && !c.hidden && c.score < 0.8) ? `${head} 자세 좋아요. 끝까지 더 빠르게.` : `${head} 좋아요, 그대로.`;
+  const cfg = an.cfg.mixed ? STROKES[s.stroke] : an.cfg;
+  const tail = `${s.score}점.`;
+  // 준비가 늦으면 자세가 함께 무너지므로 준비를 먼저 말한다. 다만 연달아 늦을 때는 두 번째부터 자세 이야기도 번갈아 한다.
+  const prep = prepState(s, an), prepPrev = prev ? prepState(prev, an) : null;
+  const weak0 = s.checks.some((c) => !c.hidden && c.score < 0.8 && c.key !== 'speed' && c.key !== 'power');
+  if (prep && prep.late && !(prepPrev && prepPrev.late && weak0)) return `준비 더 일찍, ${tail}`;
+  if (prep && !prep.late && prepPrev && prepPrev.late && !weak0) return `준비 좋아졌어요, ${tail}`;
+  const weak = s.checks.filter((c) => !c.hidden && c.score < 0.8 && c.key !== 'speed' && c.key !== 'power').sort((x, y) => (1 - y.score) * y.weight - (1 - x.score) * x.weight)[0];
+  if (!weak) return s.checks.some((c) => (c.key === 'speed' || c.key === 'power') && !c.hidden && c.score < 0.8) ? `더 빠르게, ${tail}` : `좋아요, ${tail}`;
   const before = prev ? prev.checks.find((c) => c.key === weak.key) : null;
-  if (before && before.score < 0.8 && weak.score > before.score + 0.1) return `${head} 좋아지고 있어요. ${weak.short || '그 부분'} 조금만 더.`;
+  if (before && before.score < 0.8 && weak.score > before.score + 0.1) return `좋아졌어요, ${tail}`;
   const def = cfg.checks.find((c) => c.key === weak.key);
-  return `${head} ${plain(def.tip(s, an.hand))}`;
+  return `${def.cue ? def.cue(s, an.hand) : weak.short}, ${tail}`;
 }
 
 // 촬영을 마칠 때의 한마디
 export function closingLine(an) {
   if (!an || !an.summary || !an.swings.length) return '수고했어요.';
-  const hw = an.summary.homework && an.summary.homework[0];
-  return `수고했어요. ${an.swings.length}개, ${LEVELS[an.level] ? LEVELS[an.level].name + ' 기준 ' : ''}평균 ${an.summary.avg}점.${hw ? ' 다음엔 ' + plain(hw) + '.' : ''}`;
+  const late = an.swings.filter((x) => { const p = prepState(x, an); return p && p.late; }).length;
+  return `수고했어요. ${an.swings.length}개, 평균 ${an.summary.avg}점.${late >= 2 && late >= an.swings.length * 0.2 ? ` 준비가 늦은 스윙이 ${late}개 있었어요.` : ''}`;
 }

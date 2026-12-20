@@ -273,6 +273,7 @@ function measureSwing(fr, S, cfg, iI) {
   s.vis = cfg.key === 'serve'
     ? { tilt: visOf(S.vTorso, s.tTake - 0.07, s.tTake + 0.07), knee: visOf(S.vLegs, tI - 0.8, tI - 0.1), elbow: visOf(S.vArm, tI - 0.05, tI + 0.05), speed: visOf(S.vWrist, tI - 0.08, tI + 0.08) }
     : { turn: visOf(S.vTorso, s.tTake - 0.07, s.tTake + 0.07), elbow: visOf(S.vArm, tI - 0.05, tI + 0.05), speed: visOf(S.vWrist, tI - 0.08, tI + 0.08) };
+  s.vis.power = s.vis.speed;
   if (cfg.key !== 'serve') {
     s.vis.twist = s.vis.turn;
     // 풋워크·준비 측정 (채점에는 넣지 않는다)
@@ -381,6 +382,21 @@ function quality(fr, S, extra) {
       + (v === '옆' || v.startsWith('비스듬') ? ' 깊이 방향 오차가 커지는 각도라 어깨·골반 회전 값이 ±15° 안팎 흔들릴 수 있습니다.' : '')
       + (S.neutralShifted > 0.05 ? ` 영상의 ${Math.round(S.neutralShifted * 100)}%는 서 있는 방향이 달라져 그 구간 기준을 따로 잡았습니다.` : ''));
   }
+  // 카메라 수평: 기울기 센서나 화면 속 직선으로 잰 기울기만큼 좌표를 바로 세웠는가 (level.js)
+  const lv = fr.level;
+  if (lv) {
+    const d1 = (v) => (Math.round(Math.abs(v) * 10) / 10).toFixed(1).replace(/\.0$/, '');
+    if (lv.applied) {
+      const how = lv.src === 'sensor' ? '휴대폰 기울기 센서' : '화면 속 곧은 선(펜스·기둥·코트 선)으';
+      const amt = `옆으로 ${d1(lv.roll)}°`, small = Math.abs(lv.roll) < 1;
+      const chk = lv.check ? (lv.check.ok ? ` 화면 속 곧은 선으로 다시 재도 옆으로 ${d1(lv.check.roll)}°로 맞습니다.` : ` 다만 화면 속 곧은 선으로 재면 옆으로 ${d1(lv.check.roll)}°여서 센서 값과 다릅니다.`) : '';
+      add(lv.check && !lv.check.ok ? 'warn' : 'good', '카메라 수평',
+        `${how}로 재 보니 카메라가 ${small ? `거의 수평입니다(${amt}).` : `${amt} 기울어 있어 그만큼 바로 세워 계산했습니다.`}${chk}`);
+    } else {
+      add('warn', '카메라 수평', (lv.why === 'moving' ? '카메라가 움직여' : '기준으로 삼을 곧은 선이 부족해')
+        + ' 수평을 확인하지 못했습니다. 휴대폰을 똑바로 세워 고정하면 어깨 기울기 값이 정확해집니다.');
+    }
+  }
   add(S.fps >= 24 ? 'good' : S.fps >= 15 ? 'warn' : 'bad', '초당 장면 수',
     `분석 ${S.fps.toFixed(0)}장/초.` + (S.fps < 24 ? ' 빠른 스윙은 손목 속도가 낮게 나올 수 있습니다.' : ''));
   if (extra && Number.isFinite(extra.brightness)) {
@@ -475,6 +491,11 @@ export function analyze(fr, opts = {}) {
   // 속도는 가장 빠른 스윙과 견준다. 실시간 촬영(causal)에서는 "그 스윙까지" 가장 빨랐던 것과 견준다.
   // 그래야 뒤에 더 빠른 스윙이 나와도, 이미 말해 준 앞 스윙의 점수가 소급해서 깎이지 않는다.
   const best = Math.max(...swings.map((s) => s.peakSpeed), 0);
+  // 느린 화면(슬로 모션)이나 천천히 보여 주는 시범 영상은 손목 속도가 실제보다 훨씬 낮게 나온다.
+  // 제 속도로 찍은 검증 영상 151편에서는 가장 빠른 스윙이 그라운드 3.1m/s, 서브 3.6m/s 아래로 내려간 적이 없었다.
+  // 그보다 느리면 '스윙 힘' 항목을 채점에서 뺀다(가려진 항목과 같은 방식). 실시간 촬영은 제 속도이므로 해당하지 않는다.
+  out.slowMo = !opts.causal && !opts.live && swings.length > 0 && best < (cfg.key === 'serve' ? 3.3 : 2.8);
+  if (out.slowMo) swings.forEach((s) => { s.vis.power = 0; });
   let run = 0;
   swings.forEach((s, k) => {
     s.n = k + 1;

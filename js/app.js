@@ -1,5 +1,5 @@
 import { initPose, detect, newStream } from './pose.js';
-import { analyze, ladderStat, newFrames, packFrames, unpackFrames, stateAt } from './metrics.js';
+import { analyze, ladderStat, newFrames, packFrames, unpackFrames, stateAt, indexAt } from './metrics.js';
 import { STROKES } from './strokes.js';
 import { drawScan, drawResult, drawIdle, drawProgress, drawVideo } from './render.js';
 import * as store from './store.js';
@@ -9,6 +9,7 @@ import { openDecoder } from './decode.js';
 import { speak, hush, coachLine, closingLine, voiceSupported, spoken } from './coach.js';
 import { installHtml } from './pwa.js';
 import { decodeSound, tapSound, matchHits } from './sound.js';
+import { applyLevel, levelMatrix, levelWorld, tiltOf, gravityOf, rollOnly, estimateTilt, grayOf, startSensor, stopSensor, sensorGravity, smoothGravity } from './level.js';
 
 const $ = (id) => document.getElementById(id);
 const cv = $('cv'), ctx = cv.getContext('2d');
@@ -36,7 +37,7 @@ const st = {
   stroke: 'auto', hand: 'R', level: LEVELS[localStorage.getItem('swingscan.level')] ? localStorage.getItem('swingscan.level') : 'auto', rungLock: null, mode: 'idle', tab: 'result', token: 0,
   fr: null, an: null, blob: null, url: null, name: '', sessionId: null, date: null, brightness: NaN,
   showResult: false, skeleton: true, exporting: false, progress: 0, busyLabel: '', sel: 0,
-  target: 6, selfie: localStorage.getItem('swingscan.selfie') === '1', voice: voiceSupported && localStorage.getItem('swingscan.voice') !== '0', mic: localStorage.getItem('swingscan.mic') !== '0', snd: null, coachLog: spoken, live: null, tool: null, shapes: [], pending: null, sessions: [],
+  target: 0, more: false, selfie: localStorage.getItem('swingscan.selfie') === '1', voice: voiceSupported && localStorage.getItem('swingscan.voice') !== '0', mic: localStorage.getItem('swingscan.mic') !== '0', snd: null, coachLog: spoken, live: null, tool: null, shapes: [], pending: null, sessions: [],
 };
 window.__app = st;
 
@@ -146,6 +147,16 @@ async function loadVideo(blob, name, opts = {}) {
       bright = ok.length ? ok.reduce((a, b) => a + b, 0) / ok.length : NaN;
     }
     if (token !== st.token) return;
+    // 카메라 수평: 실시간 촬영분은 찍을 때 이미 바로 세웠고, 그 밖에는 화면 속 곧은 선으로 기울기를 재어 좌표를 바로 세운다
+    if (opts.level) fr.level = opts.level;
+    if (!fr.level || (fr.level.src === 'sensor' && !fr.level.check)) {
+      st.busyLabel = '카메라 수평 확인 중';
+      const est = await tiltFromVideo(vid, token, fr);
+      if (token !== st.token) return;
+      if (fr.level) { if (est && est.ok) fr.level.check = { roll: est.roll, ok: Math.abs(est.roll - fr.level.roll) <= 3 }; }
+      else if (est && est.ok) applyLevel(fr, levelInfo('lines', est.roll, est));
+      else fr.level = { applied: false, src: null, why: est ? est.why : 'few' };
+    }
     st.fr = fr; st.brightness = bright; st.causal = !!opts.live; st.rungLock = opts.rung || null; st.fromHistory = !!opts.id;
     st.sessionId = opts.id || Date.now(); st.date = opts.date || Date.now();
     // 타구음 확인용 소리: 실시간은 촬영 때 적어 둔 것, 그 밖에는 영상 파일에서 풀어 읽는다
@@ -156,7 +167,7 @@ async function loadVideo(blob, name, opts = {}) {
     st.mode = 'review';
     await seekTo(vid, 0);
     ui();
-    if (!opts.id) await save();
+    if (!opts.id && (await save())) toast('결과를 기록에 자동으로 저장했습니다');
     vid.playbackRate = Number($('rateSeg').querySelector('.on')?.dataset.v || 1);
     vid.play().catch(() => {});
   } catch (e) {
@@ -166,6 +177,28 @@ async function loadVideo(blob, name, opts = {}) {
     toast(e.message || '분석 중 문제가 생겼습니다');
   }
 }
+
+// 영상에서 고르게 7장을 뽑아 화면 속 곧은 선으로 카메라 기울기를 잰다 (1초 안팎)
+async function tiltFromVideo(v, token, fr) {
+  const d = v.duration;
+  if (!(d > 0) || !v.videoWidth) return null;
+  const frames = [];
+  for (let k = 0; k < 7; k++) {
+    if (token !== st.token) return null;
+    const time = (d * (k + 0.5)) / 7;
+    await seekTo(v, time);
+    try { frames.push({ ...grayOf(v, v.videoWidth, v.videoHeight), box: bodyBox(fr.lm[indexAt(fr.t, time)]) }); } catch (e) { /* 그릴 수 없는 장면 */ }
+  }
+  try { return estimateTilt(frames); } catch (e) { console.warn('수평 확인 실패', e); return null; }
+}
+// 사람이 서 있는 자리(0~1). 팔다리를 기둥으로 잘못 보지 않게 그 안의 선은 수평 계산에서 뺀다.
+function bodyBox(lm) {
+  if (!lm) return null;
+  let x0 = 1, y0 = 1, x1 = 0, y1 = 0;
+  for (let j = 0; j < 33; j++) { if (lm[j * 4 + 3] < 0.3) continue; x0 = Math.min(x0, lm[j * 4]); x1 = Math.max(x1, lm[j * 4]); y0 = Math.min(y0, lm[j * 4 + 1]); y1 = Math.max(y1, lm[j * 4 + 1]); }
+  return x1 > x0 ? [x0, y0, x1, y1] : null;
+}
+const levelInfo = (src, roll, est) => ({ src, g: gravityOf(roll, 0), roll, lines: est ? { n: est.n, conf: est.conf, support: est.support } : undefined });
 
 // 내 단계(다음에 도전할 단계의 번호)를 기기에 기억해 둔다. 실시간 촬영은 이 단계 기준으로 처음부터 끝까지 채점한다.
 const myRung = () => Math.max(0, Math.min(LADDER.length - 1, Number(localStorage.getItem('swingscan.rung')) || 0));
@@ -208,7 +241,7 @@ function reanalyze(doSave = true) {
 
 async function save() {
   const an = st.an;
-  if (!an || !an.summary || !st.blob) return;
+  if (!an || !an.summary || !st.blob) return false;
   const meta = {
     id: st.sessionId, date: st.date, name: st.name, stroke: st.stroke, hand: st.hand, level: an.level, auto: st.level === 'auto',
     avg: an.summary.avg, best: an.summary.best, scores: an.summary.scores, n: an.swings.length,
@@ -216,16 +249,17 @@ async function save() {
     checks: an.summary.per.map((p) => ({ key: p.key, short: p.short, avg: p.avg })),
   };
   try {
-    await store.saveSession(meta, { blob: meta.hasVideo ? st.blob : null, frames: packFrames(st.fr), brightness: st.brightness, sound: st.snd });
+    await store.saveSession(meta, { blob: meta.hasVideo ? st.blob : null, frames: packFrames(st.fr), brightness: st.brightness, sound: st.snd, level: st.fr.level || null });
     navigator.storage?.persist?.();
   } catch (e) {
     try {
       meta.hasVideo = false;
-      await store.saveSession(meta, { blob: null, frames: packFrames(st.fr), brightness: st.brightness, sound: st.snd });
+      await store.saveSession(meta, { blob: null, frames: packFrames(st.fr), brightness: st.brightness, sound: st.snd, level: st.fr.level || null });
       toast('저장 공간이 부족해 점수만 기록했습니다');
-    } catch (e2) { toast('기록을 저장하지 못했습니다'); }
+    } catch (e2) { toast('기록을 저장하지 못했습니다'); await refreshSessions(); return false; }
   }
   await refreshSessions();
+  return true;
 }
 async function refreshSessions() {
   try { st.sessions = await store.listSessions(); } catch (e) { st.sessions = []; }
@@ -233,7 +267,36 @@ async function refreshSessions() {
 }
 
 // ───────── 실시간 카메라 ─────────
+// 블루투스 이어폰의 마이크가 잡히면 이어폰이 통화 모드로 바뀌어 코치 목소리가 뭉개진다.
+// 그래서 휴대폰 본체 마이크가 따로 있으면 그쪽으로 바꿔 잡는다(타구음도 본체 마이크가 더 잘 들린다).
+const BT_MIC = /bluetooth|headset|hands-?free|airpods|buds|earbud|블루투스|이어폰|헤드셋/i;
+async function preferPhoneMic(stream, audio) {
+  try {
+    const tr = stream.getAudioTracks()[0];
+    if (!tr || !BT_MIC.test(tr.label)) return;
+    const devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput' && d.label && !BT_MIC.test(d.label) && d.deviceId !== 'default' && d.deviceId !== 'communications');
+    if (!devs.length) return;
+    const alt = await navigator.mediaDevices.getUserMedia({ audio: { ...audio, deviceId: { exact: devs[0].deviceId } } });
+    stream.removeTrack(tr); tr.stop(); stream.addTrack(alt.getAudioTracks()[0]);
+  } catch (e) { /* 바꾸지 못하면 처음 잡힌 마이크로 계속 */ }
+}
+// 실시간 촬영을 시작할 때 카메라 기울기를 정한다: 기울기 센서가 있으면 센서, 없으면(컴퓨터 웹캠 등) 화면 속 곧은 선으로 한 번 잰다
+async function startLevel(front, hasSensor) {
+  if (hasSensor) {
+    for (let k = 0; k < 8 && !sensorGravity(front); k++) await sleep(80);
+    const g = sensorGravity(front);
+    if (g) return { src: 'sensor', g, sum: [0, 0, 0], n: 0 };
+  }
+  const frames = [];
+  for (let k = 0; k < 5; k++) { try { frames.push(grayOf(cam, cam.videoWidth, cam.videoHeight)); } catch (e) { /* 아직 장면 없음 */ } await sleep(120); }
+  let est = null;
+  try { est = estimateTilt(frames); } catch (e) { console.warn('수평 확인 실패', e); }
+  if (est && est.ok) return { src: 'lines', g: gravityOf(est.roll, 0), est };
+  return { src: null, g: null, why: est ? est.why : 'few' };
+}
 async function startLive() {
+  if (st.live || st.mode === 'analyzing') return;
+  const sensorP = startSensor(); // 단추를 누른 바로 그 순간에 불러야 아이폰이 허락 창을 띄운다
   let stream;
   try {
     const video = { facingMode: { ideal: st.selfie ? 'user' : 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } };
@@ -244,6 +307,7 @@ async function startLive() {
       stream = await navigator.mediaDevices.getUserMedia({ video, audio: false }); // 마이크만 막힌 경우: 영상만으로 계속
       toast('마이크를 쓸 수 없어 소리 없이 촬영합니다', 4000);
     }
+    if (audio) await preferPhoneMic(stream, audio);
   } catch (e) {
     toast(e && e.name === 'NotAllowedError' ? '카메라 사용이 허용되지 않았습니다. 주소창의 카메라 권한을 확인해 주세요.'
       : e && e.name === 'NotFoundError' ? '연결된 카메라가 없습니다.' : '카메라를 열 수 없습니다.', 5000);
@@ -257,6 +321,8 @@ async function startLive() {
     st.mode = 'analyzing'; st.progress = 0; st.busyLabel = '자세 인식 엔진 준비 중'; ui();
     await initPose('lite');
     newStream();
+    const front = ((stream.getVideoTracks()[0].getSettings?.() || {}).facingMode || (st.selfie ? 'user' : 'environment')) === 'user';
+    const lvl = await startLevel(front, await sensorP);
     const chunks = [];
     const hasMic = stream.getAudioTracks().length > 0;
     const mime = (hasMic ? ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4;codecs=avc1.42E01E,opus', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']
@@ -265,14 +331,15 @@ async function startLive() {
     const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: st.target ? 5e6 : 2.5e6 } : undefined);
     rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
     rec.start(1000);
-    st.live = { stream, fr: newFrames(), t0: performance.now(), lastT: -1, lastAn: 0, gap: 300, saidTI: -1, mirror: st.selfie, level: liveLevel(), an: null, rec, chunks, lock: null, tap };
+    st.live = { stream, fr: newFrames(), t0: performance.now(), lastT: -1, lastAn: 0, gap: 300, saidTI: -1, mirror: st.selfie, level: liveLevel(), an: null, rec, chunks, lock: null, tap, front, lvl };
     // 화면이 꺼지면 분석도 멈추므로 촬영 중에는 화면을 켜 둔다
     if (navigator.wakeLock) navigator.wakeLock.request('screen').then((l) => { if (st.live) st.live.lock = l; else l.release(); }, () => {});
-    if (st.voice) speak('코치를 시작합니다. 준비되면 치세요.');
+    if (st.voice) speak('시작합니다.');
     if (hasMic && st.voice) toast('소리도 녹음합니다. 이어폰에서 코치 목소리가 뭉개지면 「소리 녹음」을 끄세요.', 5000);
     st.mode = 'live'; ui();
   } catch (e) {
     stream.getTracks().forEach((t) => t.stop());
+    stopSensor();
     st.mode = st.an ? 'review' : 'idle'; ui();
     toast('실시간 분석을 시작하지 못했습니다');
   }
@@ -282,7 +349,10 @@ function liveTick() {
   if (cam.readyState >= 2 && cam.currentTime !== L.lastT) {
     L.lastT = cam.currentTime;
     const r = detect(cam, now - L.t0);
-    L.fr.t.push(t); L.fr.lm.push(r ? r.lm : null); L.fr.w.push(r ? r.w : null);
+    // 카메라가 기울어 있으면 그만큼 관절 좌표를 바로 세워 담는다
+    const lv = L.lvl;
+    if (lv.src === 'sensor') { const g = sensorGravity(L.front); if (g) { lv.g = smoothGravity(lv.g, g); lv.sum[0] += lv.g[0]; lv.sum[1] += lv.g[1]; lv.sum[2] += lv.g[2]; lv.n++; } }
+    L.fr.t.push(t); L.fr.lm.push(r ? r.lm : null); L.fr.w.push(r ? (lv.g ? levelWorld(r.w, levelMatrix(rollOnly(lv.g))) : r.w) : null);
   }
   if (!L.an || now - L.lastAn > L.gap) {
     L.an = analyze(L.fr, { stroke: st.stroke, hand: st.hand, level: L.level, neutral: 'auto', live: true, causal: true });
@@ -291,14 +361,15 @@ function liveTick() {
   }
   drawScan(ctx, { an: L.an, fr: L.fr, time: t, source: cam, srcW: cam.videoWidth, srcH: cam.videoHeight, mirror: L.mirror, live: true, target: st.target, skeleton: st.skeleton });
   const sw = L.an.swings;
-  if ((st.target && sw.length >= st.target && t > sw[st.target - 1].tScore + 1.5) || t > (st.target ? 300 : 900)) stopLive(true);
+  // 사용자가 끝낼 때까지 계속 찍는다. 다만 기기 메모리를 지키려고 30분이 되면 저장하고 멈춘다.
+  if (t > 1800) { toast('30분이 되어 저장하고 멈췄습니다', 5000); stopLive(true); }
 }
 // 방금 끝난 스윙을 한 번만 말한다. 임팩트 1초 뒤까지 기다려, 준비 동작을 스윙으로 잘못 보고 먼저 말하는 일을 막는다.
 function sayNewSwing(L, t) {
   if (!st.voice) return;
   const sw = L.an.swings;
   let k = -1;
-  for (let i = sw.length - 1; i >= 0; i--) if (t >= Math.max(sw[i].tScore, sw[i].tI + 1.0) && sw[i].tI > L.saidTI + 1.0) { k = i; break; }
+  for (let i = sw.length - 1; i >= 0; i--) if (t >= Math.max(sw[i].tScore, sw[i].tI + 0.85) && sw[i].tI > L.saidTI + 1.0) { k = i; break; }
   if (k < 0) return;
   const s = sw[k];
   let prev = null;
@@ -316,8 +387,14 @@ async function stopLive(keep) {
   const stopped = once(L.rec, 'stop');
   try { L.rec.stop(); await Promise.race([stopped, sleep(3000)]); } catch (e) { /* 이미 멈춤 */ }
   const sound = L.tap ? L.tap.stop(L.t0) : null;
+  if (sound) sound.mic = (L.stream.getAudioTracks()[0] || {}).label || '';
   L.stream.getTracks().forEach((t) => t.stop());
   cam.srcObject = null;
+  stopSensor();
+  if (L.lvl.g) {
+    const g = L.lvl.n ? [L.lvl.sum[0] / L.lvl.n, L.lvl.sum[1] / L.lvl.n, L.lvl.sum[2] / L.lvl.n] : L.lvl.g, tl = tiltOf(g);
+    L.fr.level = { ...levelInfo(L.lvl.src, tl.roll, L.lvl.est), applied: true };
+  } else L.fr.level = { applied: false, src: null, why: L.lvl.why };
   if (L.lock) L.lock.release().catch(() => {});
   if (st.voice) { if (keep && L.an && L.an.swings.length) speak(closingLine(L.an)); else hush(); }
   if (!keep || L.fr.t.length < 10) { st.mode = st.an ? 'review' : 'idle'; ui(); return; }
@@ -330,7 +407,7 @@ function loop() {
   requestAnimationFrame(loop);
   const cfg = STROKES[st.stroke];
   if (st.mode === 'idle') {
-    drawIdle(ctx, `${cfg.name} 영상을 올리거나 카메라를 켜세요`, ['전신이 보이게 · 2~4m 거리', cfg.key === 'serve' ? '정면 또는 옆에서 · 밝은 곳' : '정면이나 뒤에서 · 밝은 곳', '같은 동작을 3~10개 연속으로', '영상은 이 기기 밖으로 나가지 않습니다']);
+    drawIdle(ctx, `연습 시작을 누르거나 ${cfg.name} 영상을 불러오세요`, ['전신이 보이게 · 2~4m 거리', cfg.key === 'serve' ? '정면 또는 옆에서 · 밝은 곳' : '정면이나 뒤에서 · 밝은 곳', '같은 동작을 3~10개 연속으로', '영상은 이 기기 밖으로 나가지 않습니다']);
   } else if (st.mode === 'analyzing') {
     drawProgress(ctx, st.progress, st.busyLabel);
     $('busyText').textContent = `${st.busyLabel} ${Math.round(st.progress * 100)}%`;
@@ -360,8 +437,9 @@ function ui() {
   $('controls').hidden = !review;
   $('busy').hidden = !busy;
   $('btnCancel').hidden = !!st.live || st.busyLabel === '촬영 정리 중';
-  $('btnCam').textContent = st.mode === 'live' ? '촬영 끝내기' : '카메라 실시간';
-  $('btnCam').classList.toggle('danger', st.mode === 'live');
+  $('btnCam').textContent = st.mode === 'live' ? '연습 끝내기' : '연습 시작';
+  $('btnCam').classList.toggle('danger', st.mode === 'live'); $('btnCam').classList.toggle('primary', st.mode !== 'live');
+  $('btnAgain').hidden = !review; $('btnAgain').textContent = st.causal ? '다시 연습 시작' : '카메라로 연습 시작';
   $('btnFace').classList.toggle('on', st.selfie); $('btnFace').textContent = st.selfie ? '셀카 카메라' : '후면 카메라'; $('btnFace').disabled = st.mode === 'live';
   $('btnMic').classList.toggle('on', st.mic); $('btnMic').textContent = st.mic ? '소리 녹음 켬' : '소리 녹음 끔'; $('btnMic').disabled = st.mode === 'live';
   $('btnVoice').classList.toggle('on', st.voice); $('btnVoice').textContent = st.voice ? '음성 코치 켬' : '음성 코치 끔'; $('btnVoice').hidden = !voiceSupported;
@@ -431,6 +509,7 @@ function renderResult() {
     <tr><td>영상 임팩트와 소리의 차이</td><td>${msT(sd.med)}${Number.isFinite(sd.spread) ? ` (흩어짐 ±${Math.round(sd.spread * 1000)}ms)` : ''}</td><td>차이는 기기마다 일정하게 생기는 지연이고, 흩어짐이 작을수록 영상만으로 잡은 임팩트 시각이 믿을 만합니다</td></tr>
     <tr><td>스윙과 상관없는 날카로운 소리</td><td>${sd.stray}번 (그중 내 타구음만큼 큰 것 ${sd.strayLoud}번)</td><td>소리만으로 스윙을 찾았다면 속았을 횟수입니다. ${Math.round(sd.dur)}초 동안 들은 값</td></tr>
     </tbody></table></div>
+    ${st.snd && st.snd.mic ? `<p class="sub" style="margin:8px 0 0">쓴 마이크: ${esc(st.snd.mic)}${BT_MIC.test(st.snd.mic) ? ' · 이어폰 마이크로 녹음됐습니다. 코치 목소리가 뭉개졌다면 「소리 녹음」을 끄세요.' : ''}</p>` : ''}
     <p class="sub" style="margin:8px 0 0">스윙별: ${sd.per.map((p, i) => `<b>${i + 1}</b> ${p.hit ? msT(p.dt) : '소리 없음'}`).join(' · ')}</p></div>`;
   const footHtml = !ft ? '' : `<div class="card"><h3>풋워크·준비 측정 <span class="badge" style="margin-left:6px">채점 제외</span></h3><p class="sub">다리가 보인 스윙 ${ft.n}개의 임팩트 순간을 잰 값입니다. 공개 영상 13편에서 이 값들은 수준에 따라 뚜렷하게 갈리지 않아 아직 점수에는 넣지 않습니다.</p>
     <div class="tbl-wrap"><table class="wrap"><thead><tr><th>항목</th><th>내 값</th><th>참고 (같은 방식으로 잰 값)</th></tr></thead><tbody style="cursor:default">
@@ -465,14 +544,28 @@ function renderResult() {
     const avgOf = (i) => { const v = list.filter((s) => !s.checks[i].hidden); return v.length ? v.reduce((a, s) => a + s.checks[i].score, 0) / v.length : NaN; };
     return `<p class="sub" style="margin:10px 0 6px">${mixed ? `<b style="color:var(--text)">${c2.name} ${list.length}개</b> · ` : ''}<span class="badge" style="border-color:${col};color:${col};margin-left:0">${BASIS_NAME[b2.kind]}</span> ${b2.text}</p>
     <div class="tbl-wrap"><table><thead><tr><th>항목</th><th>만점 구간</th><th>내 평균 달성</th></tr></thead><tbody style="cursor:default">${c2.checks
-      .map((c, i) => { const a = avgOf(i); return `<tr><td>${c.label(an.hand)}</td><td>${c.goal(std2)}</td><td class="${a >= 0.8 ? 'good' : a >= 0.5 ? 'warn' : 'bad'}">${pctTxt(a)}</td></tr>`; }).join('')}</tbody></table></div>`;
+      .map((c, i) => { const a = avgOf(i); return `<tr><td>${c.label(an.hand)}</td><td>${c.goal(std2)}</td><td class="${!Number.isFinite(a) ? '' : a >= 0.8 ? 'good' : a >= 0.5 ? 'warn' : 'bad'}">${Number.isFinite(a) ? pctTxt(a) : '가려짐'}</td></tr>`; }).join('')}</tbody></table></div>`;
   };
   const stdParts = mixed ? ['forehand', 'backhand'].map((k) => [k, an.swings.filter((s) => s.stroke === k)]).filter((x) => x[1].length) : [[cfg.key, an.swings]];
   const stdHtml = `<div class="card"><h3>채점 기준 · ${lv.name}</h3><p class="sub" style="margin-bottom:0">${lv.desc} 수준의 만점 구간입니다. 위쪽 '기준'에서 바꾸면 바로 다시 채점합니다.</p>
     ${stdParts.map(([k, list]) => stdTable(k, list)).join('')}
+    ${an.slowMo ? '<p class="note" style="margin-top:10px">손목 속도가 제 속도로 찍은 영상보다 훨씬 낮아 느린 화면(슬로 모션)이나 시범 동작으로 보고 「스윙 힘」은 채점에서 뺐습니다.</p>' : ''}
     ${SOURCES.length ? `<p class="note" style="margin-top:10px">측정에 쓴 자료: ${SOURCES.map(esc).join(' · ')}</p>` : ''}</div>`;
   const wrong = [];
   for (let i = 1; i < sel.chain.length; i++) if (!(sel.chain[i].ms >= sel.chain[i - 1].ms - 40)) wrong.push(`${sel.chain[i].label}이(가) ${sel.chain[i - 1].label}보다 먼저`);
+  // 맨 위에는 '지금 고칠 것'만 보여 준다: 흔한 실수로 잡힌 것 먼저, 그다음 점수를 가장 많이 깎은 항목. 둘까지만.
+  const COVER = { armOnly: 'turn', finishCut: 'finish', uneven: 'speed', flatShoulder: 'tilt' };
+  const fixes = mk.filter((x) => x.found).map((x) => ({ key: COVER[x.key], title: x.title, mine: `${x.mine} · 견줄 값 ${x.ref}`, drill: x.drills[0] }));
+  for (const p of sm.weak) {
+    if (fixes.some((f) => f.key === p.key)) continue;
+    const c = cfg.checks.find((x) => x.key === p.key);
+    fixes.push({ key: p.key, title: p.label, mine: `달성 ${pctTxt(p.avg)}${c ? ` · 만점 ${c.goal(an.std)}` : ''}`, drill: p.drills[0] });
+  }
+  const fixHtml = fixes.length
+    ? `<div class="card fix"><h3>지금 고칠 것</h3><p class="sub">${lv.name} 기준으로 채점했습니다. 이것부터 고치면 점수가 가장 빨리 오릅니다.</p><ol>${fixes.slice(0, 2)
+      .map((f) => `<li><b>${f.title}</b><span>${f.mine}</span><span><em>연습</em> ${f.drill}</span></li>`).join('')}</ol></div>`
+    : `<div class="card fix"><h3>고칠 것이 없습니다</h3><p class="sub" style="margin:0">${lv.name} 기준으로 모든 항목이 90% 이상입니다. 지금 자세를 반복해 굳히세요.</p></div>`;
+  const lowHtml = q.conf < 0.6 ? `<div class="card" style="border-color:var(--warn)"><h3>촬영 상태 때문에 점수가 흔들릴 수 있습니다</h3><p class="sub" style="margin:0">${q.items.filter((i) => i.ok !== 'good').slice(0, 2).map((i) => esc(i.detail)).join(' ')}</p></div>` : '';
   el.innerHTML = `${sgHtml}
   <div class="kpis">
     <div class="kpi gold"><small>평균 점수</small><b>${sm.avg}<em>점</em></b></div>
@@ -480,6 +573,8 @@ function renderResult() {
     <div class="kpi"><small>찾은 스윙</small><b>${an.swings.length}<em>개</em></b></div>
     <div class="kpi"><small>촬영 신뢰도</small><b>${Math.round(q.conf * 100)}<em>%</em></b></div>
   </div>
+  ${fixHtml}${lowHtml}
+  <details class="more" id="more"${st.more ? ' open' : ''}><summary>자세히 보기<span>스윙별 점수 · 단계 · 채점 기준 · 촬영 품질</span></summary><div class="more-body">
   ${ladderHtml}
   <div class="card"><h3>스윙별 채점</h3><p class="sub">${mixed ? `포핸드 ${an.swings.length - nBack}개 · 백핸드 ${nBack}개로 가렸습니다. 각 스윙은 자기 동작의 기준으로 채점합니다. ` : ''}줄을 누르면 그 스윙으로 이동합니다.${an.swings.some((s) => s.checks.some((c) => c.hidden)) ? ' <b style="color:var(--text)">가려짐</b>은 그 순간 관절이 몸에 가려 안 보인 항목으로, 점수에서 뺐습니다.' : ''} 초록 80% 이상 · 노랑 50% 이상 · 빨강 그 아래.</p>
     <div class="tbl-wrap"><table><thead><tr><th>스윙</th>${head}<th>점수</th></tr></thead><tbody id="swingRows">${rows}</tbody></table></div></div>
@@ -492,8 +587,9 @@ function renderResult() {
     ${chainSvg(sel)}
     <p class="sub" style="margin:8px 0 0"><b class="${sel.chainOk ? 'good' : 'warn'}">${sel.chainOk ? '아래에서 위로 순서대로 힘이 전달됐습니다.' : `순서가 바뀐 곳: ${wrong.join(', ')}`}</b></p></div>
   ${qHtml}
-  <p class="note">카메라 1대로 추정한 값입니다. 각도는 ±10° 안팎, 시각은 ±30ms 안팎의 오차가 있을 수 있고, 채점 기준은 공개 영상을 같은 방식으로 재서 잡은 참고 기준입니다. 같은 조건으로 찍어 지난 기록과 견주어 보는 용도로 쓰세요.</p>`;
+  <p class="note">카메라 1대로 추정한 값입니다. 각도는 ±10° 안팎, 시각은 ±30ms 안팎의 오차가 있을 수 있고, 채점 기준은 공개 영상을 같은 방식으로 재서 잡은 참고 기준입니다. 같은 조건으로 찍어 지난 기록과 견주어 보는 용도로 쓰세요. 분석한 결과는 기록 탭에 자동으로 저장됩니다.</p></div></details>`;
 }
+$('tab-result').addEventListener('toggle', (e) => { if (e.target.id === 'more') st.more = e.target.open; }, true);
 $('tab-result').addEventListener('click', (e) => {
   if (e.target.id === 'btnSuggest' && st.suggest) {
     st.stroke = st.suggest.stroke; st.hand = st.suggest.hand;
@@ -661,7 +757,7 @@ $('tab-history').addEventListener('click', async (e) => {
   st.stroke = meta.stroke; st.hand = meta.hand;
   setSeg($('strokeSeg'), st.stroke); setSeg($('handSeg'), st.hand);
   setTab('result');
-  await loadVideo(data.blob, meta.name, { frames: unpackFrames(data.frames), sound: data.sound, id: meta.id, date: meta.date, brightness: data.brightness, live: !!meta.live, rung: meta.live && meta.auto && LEVELS[meta.level] ? meta.level : null });
+  await loadVideo(data.blob, meta.name, { frames: unpackFrames(data.frames), level: data.level || undefined, sound: data.sound, id: meta.id, date: meta.date, brightness: data.brightness, live: !!meta.live, rung: meta.live && meta.auto && LEVELS[meta.level] ? meta.level : null });
   renderHistory();
 });
 
@@ -856,7 +952,6 @@ seg($('toolSeg'), (v) => {
   if (v) vid.pause();
   redrawShapes();
 }, true);
-$('selTarget').addEventListener('change', (e) => { st.target = Number(e.target.value); });
 // 셀카: 화면 쪽 카메라. 촬영 중 화면은 거울처럼 좌우를 뒤집어 보여 주고, 저장되는 영상과 분석은 실제 방향 그대로다.
 $('btnFace').addEventListener('click', () => { if (st.mode === 'live') return; st.selfie = !st.selfie; localStorage.setItem('swingscan.selfie', st.selfie ? '1' : '0'); ui(); toast(st.selfie ? '셀카 카메라로 찍습니다 (화면은 거울처럼 보입니다)' : '후면 카메라로 찍습니다'); });
 $('btnMic').addEventListener('click', () => { if (st.mode === 'live') return; st.mic = !st.mic; localStorage.setItem('swingscan.mic', st.mic ? '1' : '0'); ui(); toast(st.mic ? '실시간 촬영 때 소리도 함께 녹음합니다(타구음 확인용)' : '소리는 녹음하지 않습니다'); });
@@ -868,6 +963,7 @@ $('file').addEventListener('change', (e) => {
   if (f) loadVideo(f, f.name);
 });
 $('btnCam').addEventListener('click', () => (st.mode === 'live' ? stopLive(true) : startLive()));
+$('btnAgain').addEventListener('click', () => { window.scrollTo({ top: 0 }); startLive(); });
 $('btnCancel').addEventListener('click', () => { st.token++; vid.pause(); st.mode = st.an ? 'review' : 'idle'; ui(); });
 function togglePlay() {
   if (st.mode !== 'review' || st.exporting) return;
