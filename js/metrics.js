@@ -63,6 +63,44 @@ function smooth(a, sigma) {
   return out;
 }
 
+// 실시간 촬영용: 장면 간격이 고르지 않아도(장면을 건너뛰어도) 같은 '시간 폭'으로 다듬는다. sig는 초.
+function smoothT(a, t, sig) {
+  const n = a.length, out = arr(n), r = sig * 3, k2 = 2 * sig * sig; // 30장 영상에서 장면 수 기준 평활과 같은 폭이 되게 3σ
+  let lo = 0;
+  for (let i = 0; i < n; i++) {
+    if (Number.isNaN(a[i])) continue;
+    while (t[i] - t[lo] > r) lo++;
+    let s = 0, ws = 0;
+    for (let j = lo; j < n && t[j] - t[i] <= r; j++) {
+      const v = a[j];
+      if (Number.isNaN(v)) continue;
+      const d = t[j] - t[i], w = Math.exp(-(d * d) / k2);
+      s += v * w; ws += w;
+    }
+    out[i] = s / ws;
+  }
+  return out;
+}
+// 장면이 듬성듬성하면 짧은 속도 봉우리가 깎여 낮게 재진다. 그 둘레의 장면 간격에 맞춰 되돌려 준다.
+// 30장 검증 영상 24편(스윙 420개)에서 장면을 솎아 재 보니 최고 속도가 20장에서 5%, 15장에서 10%, 12장에서 13% 낮았고
+// 낮아지는 정도가 장면 간격에 비례했다(비율 = 1 − 2.7 × (간격 − 1/30초)). 이 식으로 되돌리면 12~20장 모두 1% 안으로 맞는다(다른 24편으로 확인).
+export const RT_GAIN = { c: 2.7, base: 1 / 30, max: 1 / 10 };
+function rtGain(speed, t, ok) {
+  // 간격은 '몸을 찾은 장면'끼리 잰다. 빠른 팔 동작에서 인식을 놓친 장면은 없는 장면과 같기 때문이다.
+  const n = t.length, dt = arr(n), nxt = new Int32Array(n);
+  for (let i = n - 1, nx = -1; i >= 0; i--) { nxt[i] = nx; if (ok[i]) nx = i; }
+  for (let i = 0, pv = -1; i < n; i++) {
+    if (pv >= 0 && nxt[i] >= 0) dt[i] = ok[i] ? (t[nxt[i]] - t[pv]) / 2 : t[nxt[i]] - t[pv];
+    if (ok[i]) pv = i;
+  }
+  const d = smoothT(dt, t, 0.12);
+  for (let i = 0; i < n; i++) {
+    if (!(d[i] > RT_GAIN.base)) continue;
+    speed[i] /= 1 - RT_GAIN.c * (Math.min(d[i], RT_GAIN.max) - RT_GAIN.base);
+  }
+  return speed;
+}
+
 function angle3(w, a, b, c) {
   const ax = w[a * 3] - w[b * 3], ay = w[a * 3 + 1] - w[b * 3 + 1], az = w[a * 3 + 2] - w[b * 3 + 2];
   const cx = w[c * 3] - w[b * 3], cy = w[c * 3 + 1] - w[b * 3 + 1], cz = w[c * 3 + 2] - w[b * 3 + 2];
@@ -138,7 +176,7 @@ function derivative(a, t) {
   return out;
 }
 
-function pointSpeed(w3, t, fps) {
+function pointSpeed(w3, t, fps, sm) {
   // w3: [x[],y[],z[]] 평활화된 위치 → 속력(m/s)
   const n = t.length, out = arr(n);
   for (let i = 1; i < n - 1; i++) {
@@ -147,10 +185,10 @@ function pointSpeed(w3, t, fps) {
     const dx = w3[0][i + 1] - w3[0][i - 1], dy = w3[1][i + 1] - w3[1][i - 1], dz = w3[2][i + 1] - w3[2][i - 1];
     out[i] = Math.hypot(dx, dy, dz) / dt;
   }
-  return smooth(out, fps * 0.04);
+  return sm ? sm(out, 0.04) : smooth(out, fps * 0.04);
 }
 
-function buildSeries(fr, hand, sign, neutral = 0) {
+function buildSeries(fr, hand, sign, neutral = 0, rt = false) {
   // neutral: 준비 자세가 카메라 정면에서 벗어난 각도. 빼 주면 비스듬히·뒤에서 찍은 영상도 같은 기준으로 잴 수 있다.
   const nAt = typeof neutral === 'number' ? () => neutral : (i) => neutral[i];
   const wrap = (a, i) => ((((a - nAt(i) + 180) % 360) + 360) % 360) - 180;
@@ -183,9 +221,10 @@ function buildSeries(fr, hand, sign, neutral = 0) {
     vLegs[i] = Math.min(lm[25 * 4 + 3], lm[26 * 4 + 3], lm[27 * 4 + 3], lm[28 * 4 + 3]);
   }
   const gap = Math.max(2, Math.round(fps * 0.3));
-  const prep = (a, sec) => smooth(fillGaps(a, gap), fps * sec);
+  const sm = rt ? (a, sec) => smoothT(a, t, sec) : (a, sec) => smooth(a, fps * sec);
+  const prep = (a, sec) => sm(fillGaps(a, gap), sec);
   const S = {
-    n, t, fps, dur, hand, handSign,
+    n, t, fps, dur, hand, handSign, rt,
     turnS: prep(rotS, 0.05).map((v) => v * handSign),
     turnH: prep(rotH, 0.06).map((v) => v * handSign),
     elbow: prep(elbow, 0.03), knee: prep(knee, 0.04), tilt: prep(tilt, 0.05), wristH: prep(wristH, 0.03), vis,
@@ -193,10 +232,11 @@ function buildSeries(fr, hand, sign, neutral = 0) {
     vWrist, vArm, vTorso, vLegs, nAt,
   };
   const wrS = wr.map((a) => prep(a, 0.05)), elS = el.map((a) => prep(a, 0.05));
-  S.speed = pointSpeed(wrS, t, fps);
-  S.elbowSpeed = pointSpeed(elS, t, fps);
-  S.omegaS = smooth(derivative(S.turnS, t), fps * 0.03);
-  S.omegaH = smooth(derivative(S.turnH, t), fps * 0.03);
+  S.speed = pointSpeed(wrS, t, fps, rt && sm);
+  S.elbowSpeed = pointSpeed(elS, t, fps, rt && sm);
+  if (rt) { const ok = fr.w.map((w) => !!w); rtGain(S.speed, t, ok); rtGain(S.elbowSpeed, t, ok); }
+  S.omegaS = sm(derivative(S.turnS, t), 0.03);
+  S.omegaH = sm(derivative(S.turnH, t), 0.03);
   return S;
 }
 
@@ -228,6 +268,7 @@ function classifyGround(fr, S, iI) {
   return { stroke: vote >= 0 ? 'forehand' : 'backhand', vote, cues: [v1, v2, v3], sure: Math.abs(vote) >= 1 };
 }
 
+const MOVE_MIN_SPEED = 2.0, MOVE_MIN_ARC = 0.6; // 스윙으로 세는 최소 손목 속도(m/s)와 이동 길이(m). 근거는 analyze 안 주석
 function findPeaks(v, t, minH, minGap, tailGuard) {
   const n = v.length, cand = [];
   const tEnd = t[n - 1] - tailGuard;
@@ -248,6 +289,16 @@ function dist(w, a, b) {
 function measureSwing(fr, S, cfg, iI) {
   const { t } = S, tI = t[iI], { dS, nS, dW, nH } = S.ids;
   const s = { iI, tI, peakSpeed: S.speed[iI] };
+  // 실시간 촬영은 장면이 듬성듬성해(50~70ms) 임팩트 시각을 장면 사이까지 좁힌다: 속도 봉우리와 양옆 두 점을 지나는 포물선의 꼭짓점.
+  // 장면을 솎은 시험에서 30장 기준과의 차이가 ±25ms에서 ±17ms로 줄었다. 30장 파일에서는 실제 타구음과 견줘 나아지지 않아 쓰지 않는다.
+  s.tHit = tI;
+  if (S.rt && iI > 0 && iI < S.n - 1) {
+    const x0 = t[iI - 1] - tI, x2 = t[iI + 1] - tI, y0 = S.speed[iI - 1], y1 = S.speed[iI], y2 = S.speed[iI + 1];
+    if (x0 < 0 && x2 > 0 && Number.isFinite(y0) && Number.isFinite(y2)) {
+      const a = ((y2 - y1) / x2 - (y0 - y1) / x0) / (x2 - x0), b = (y2 - y1) / x2 - a * x2;
+      if (a < 0) s.tHit = tI + clamp(-b / (2 * a), x0, x2);
+    }
+  }
   const [a0, a1] = range(t, tI - 1.2, tI - 0.08);
   let iT;
   if (cfg.key === 'serve') {
@@ -436,13 +487,14 @@ export function analyze(fr, opts = {}) {
     if (fr.t.length < 30) neutral = 0;
     else { const ns = neutralSeries(fr); neutral = ns.global; shifted = ns.shifted; var nSeries = ns.series; }
   }
-  const S = buildSeries(fr, hand, cfg.sign, nSeries || neutral);
+  const rt = !!(opts.causal || opts.live);
+  const S = buildSeries(fr, hand, cfg.sign, nSeries || neutral, rt);
   S.neutral = neutral; S.neutralShifted = shifted; S.neutralAuto = auto;
   const level = LEVELS[opts.level] ? opts.level : 'adv';
   const mixed = !!cfg.mixed;
   const std = STANDARDS[mixed ? 'forehand' : cfg.key][level];
   // 섞인 영상에서는 백핸드용 시계열(회전 부호가 반대)을 하나 더 만든다
-  const SB = mixed ? buildSeries(fr, hand, -1, nSeries || neutral) : null;
+  const SB = mixed ? buildSeries(fr, hand, -1, nSeries || neutral, rt) : null;
   const out = { cfg, hand, S, level, std, swings: [], summary: null, quality: null };
   if (S.n < 8) { out.quality = quality(fr, S, opts); return out; }
 
@@ -466,7 +518,7 @@ export function analyze(fr, opts = {}) {
   let last = -1;
   for (let i = 0; i < S.n; i++) {
     if (!fr.lm[i]) continue;
-    if (last >= 0 && S.t[i] - S.t[last] >= 0.15) cuts.push((S.t[i] + S.t[last]) / 2);
+    if (last >= 0 && S.t[i] - S.t[last] >= (rt ? 0.3 : 0.15)) cuts.push((S.t[i] + S.t[last]) / 2);
     last = i;
   }
   out.cuts = cuts;
@@ -474,10 +526,24 @@ export function analyze(fr, opts = {}) {
   const flicker = (i) => {
     const [a0, a1] = range(S.t, S.t[i] - 0.35, S.t[i] + 0.35);
     let miss = 0; for (let k = a0; k <= a1; k++) if (!fr.lm[k]) miss++;
-    return miss >= 3 && miss / (a1 - a0 + 1) >= 0.15;
+    // 실시간 촬영에는 편집 자리가 없고, 빠른 팔 동작에서 인식을 놓치는 일이 흔하다(가벼운 모델로 15% 안팎). 절반 가까이 놓쳤을 때만 버린다.
+    return miss >= 3 && miss / (a1 - a0 + 1) >= (rt ? 0.4 : 0.15);
   };
-  const realPeaks = peaks.filter((i) => !cuts.some((c) => Math.abs(c - S.t[i]) < 0.35) && !flicker(i));
-  out.dropped = peaks.length - realPeaks.length;
+  const cutFree = peaks.filter((i) => !cuts.some((c) => Math.abs(c - S.t[i]) < 0.35) && !flicker(i));
+  out.dropped = peaks.length - cutFree.length;
+  // 걸어가기·몸 돌리기·공 줍기 같은 움직임은 스윙으로 세지 않는다. 손목이 임팩트 둘레 0.5초 동안 몸 기준으로 간 길이(arc)와
+  // 절대 속도로 가른다. 공개 영상 142편의 속도 봉우리 5,031개에서, 둘레 스윙보다 훨씬 느려 버려진 움직임 1,326개는
+  // arc 중앙 0.51m(98%가 0.84m 아래)·속도 중앙 1.6m/s였고, 스윙으로 센 2,509개는 arc 중앙 1.23m·속도 중앙 4.0m/s였다.
+  // 이 선(2.0m/s, 0.6m)은 느린 움직임의 89%를 거르고 스윙의 5%를 잃는데, 잃는 쪽은 점수 중앙이 32점(전체 81점)인 시범·느린 화면이다.
+  // 느린 화면 영상은 속도가 통째로 낮게 나오므로 적용하지 않는다(제 속도 영상은 가장 빠른 스윙이 3.1m/s 아래로 간 적이 없다).
+  const arcOf = (i) => {
+    const [a0, a1] = range(S.t, S.t[i] - 0.25, S.t[i] + 0.25);
+    let a = 0; for (let k = a0; k < a1; k++) if (Number.isFinite(S.speed[k])) a += S.speed[k] * (S.t[k + 1] - S.t[k]);
+    return a;
+  };
+  const fullSpeed = opts.live || opts.causal || Math.max(...cutFree.map((i) => S.speed[i]), 0) >= 3.1;
+  const realPeaks = fullSpeed && opts.gate !== false ? cutFree.filter((i) => S.speed[i] >= MOVE_MIN_SPEED && arcOf(i) >= MOVE_MIN_ARC) : cutFree;
+  out.notSwing = cutFree.length - realPeaks.length;
   let swings = realPeaks.map((i) => {
     if (!mixed) return measureSwing(fr, S, cfg, i);
     const c = classifyGround(fr, S, i), bh = c.stroke === 'backhand';
@@ -496,7 +562,7 @@ export function analyze(fr, opts = {}) {
   // 그보다 느리면 '스윙 힘' 항목을 채점에서 뺀다(가려진 항목과 같은 방식). 실시간 촬영은 제 속도이므로 해당하지 않는다.
   out.slowMo = !opts.causal && !opts.live && swings.length > 0 && best < (cfg.key === 'serve' ? 3.3 : 2.8);
   if (out.slowMo) swings.forEach((s) => { s.vis.power = 0; });
-  let run = 0;
+  let run = opts.runBase || 0;
   swings.forEach((s, k) => {
     s.n = k + 1;
     run = Math.max(run, s.peakSpeed);

@@ -8,7 +8,7 @@ import { MISTAKE_NOTE } from './mistakes.js';
 import { openDecoder } from './decode.js';
 import { speak, hush, coachLine, closingLine, voiceSupported, spoken } from './coach.js';
 import { installHtml } from './pwa.js';
-import { decodeSound, tapSound, matchHits } from './sound.js';
+import { decodeSound, tapSound, matchHits, hitAt, timingOf } from './sound.js';
 import { applyLevel, levelMatrix, levelWorld, tiltOf, gravityOf, rollOnly, estimateTilt, grayOf, startSensor, stopSensor, sensorGravity, smoothGravity } from './level.js';
 
 const $ = (id) => document.getElementById(id);
@@ -331,7 +331,9 @@ async function startLive() {
     const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: st.target ? 5e6 : 2.5e6 } : undefined);
     rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
     rec.start(1000);
-    st.live = { stream, fr: newFrames(), t0: performance.now(), lastT: -1, lastAn: 0, gap: 300, saidTI: -1, mirror: st.selfie, level: liveLevel(), an: null, rec, chunks, lock: null, tap, front, lvl };
+    st.live = { stream, fr: newFrames(), t0: performance.now(), lastT: -1, lastAn: 0, gap: 300, saidTI: -1, mirror: st.selfie, level: liveLevel(), an: null, rec, chunks, lock: null, tap, front, lvl,
+      vf: null, vfAt: 0, vfM: -1, vfOff: null, lastId: -1, hist: [], runBase: 0, dts: [], tims: [], timedTI: -1 };
+    watchFrames(st.live);
     // 화면이 꺼지면 분석도 멈추므로 촬영 중에는 화면을 켜 둔다
     if (navigator.wakeLock) navigator.wakeLock.request('screen').then((l) => { if (st.live) st.live.lock = l; else l.release(); }, () => {});
     if (st.voice) speak('시작합니다.');
@@ -344,18 +346,65 @@ async function startLive() {
     toast('실시간 분석을 시작하지 못했습니다');
   }
 }
+// 카메라가 새 장면을 내놓을 때마다 그 장면의 시각을 적어 둔다. 장면을 '계산한 시각'이 아니라 '찍힌 시각'을 써야
+// 계산이 밀릴 때도 손목 속도가 흔들리지 않는다(시각이 15ms만 흔들려도 스윙 셋 중 하나를 놓쳤다).
+function watchFrames(L) {
+  if (!cam.requestVideoFrameCallback) return;
+  const step = (now, meta) => {
+    if (st.live !== L) return;
+    // 장면마다 붙어 오는 고유 시각(mediaTime)의 간격이 가장 정확하다. 그 시각을 이 기기 시계에 한 번 맞춰 두고(가장 덜 밀린 때 기준),
+    // 두 시계가 조금씩 벌어지는 것만 천천히 따라간다. 고유 시각이 없으면 찍힌 시각·화면에 나올 시각을 쓴다.
+    const m = meta.mediaTime * 1000, c = meta.captureTime, d = meta.expectedDisplayTime;
+    let tt;
+    if (Number.isFinite(m) && m > L.vfM) {
+      // 0.25초 넘게 벌어지면(카메라가 잠깐 멈췄다 이어짐) 그 자리에서 다시 맞춘다
+      L.vfOff = L.vfOff === null || now - m - L.vfOff > 250 ? now - m : Math.min(L.vfOff + 0.02, now - m);
+      L.vfM = m; tt = m + L.vfOff;
+    } else tt = Number.isFinite(c) && Math.abs(c - now) < 500 ? c : Number.isFinite(d) && Math.abs(d - now) < 500 ? d : now;
+    L.vf = { id: meta.presentedFrames, t: tt };
+    L.vfAt = now;
+    cam.requestVideoFrameCallback(step);
+  };
+  cam.requestVideoFrameCallback(step);
+}
+// 실시간 분석은 최근 25초만 다시 계산한다. 처음부터 다시 계산하면 오래 찍을수록 계산이 길어져 그동안 카메라 장면을 놓친다
+// (5분이면 한 번에 0.1초 넘게 멈춤). 6초 넘게 지난 스윙은 그때 값으로 굳혀 두고 이어 붙인다.
+const LIVE_WIN = 25, LIVE_FREEZE = 6;
+function liveAnalyze(L, t) {
+  const fr = L.fr;
+  let sub = fr;
+  if (t > LIVE_WIN + 5) { const i0 = Math.max(0, indexAt(fr.t, t - LIVE_WIN)); sub = { t: fr.t.slice(i0), lm: fr.lm.slice(i0), w: fr.w.slice(i0) }; }
+  const an = analyze(sub, { stroke: st.stroke, hand: st.hand, level: L.level, neutral: 'auto', live: true, causal: true, runBase: L.runBase });
+  const lastT = L.hist.length ? L.hist[L.hist.length - 1].tI : -1e9;
+  const fresh = an.swings.filter((s) => s.tI > lastT + 0.5);
+  for (const s of fresh) {
+    const tm = L.tims.find((x) => Math.abs(x.tI - s.tI) < 0.1);
+    if (tm) s.timing = tm.timing;
+    if (s.tI < t - LIVE_FREEZE) { L.hist.push(s); L.runBase = Math.max(L.runBase, s.peakSpeed); }
+  }
+  an.swings = L.hist.concat(fresh.filter((s) => s.tI >= t - LIVE_FREEZE));
+  an.swings.forEach((s, k) => { s.n = k + 1; });
+  if (an.swings.length) an.summary = { ...(an.summary || {}), avg: Math.round(an.swings.reduce((a, s) => a + s.score, 0) / an.swings.length) };
+  return an;
+}
 function liveTick() {
   const L = st.live, now = performance.now(), t = (now - L.t0) / 1000;
-  if (cam.readyState >= 2 && cam.currentTime !== L.lastT) {
+  // 장면 시각을 알려 주는 기능이 있으면 그것으로 새 장면인지 가리고, 없거나 1초 넘게 소식이 없으면 예전 방식으로 돌아간다
+  const byVf = !!L.vf && now - L.vfAt < 1000;
+  if (cam.readyState >= 2 && (byVf ? L.vf.id !== L.lastId : cam.currentTime !== L.lastT)) {
     L.lastT = cam.currentTime;
+    let tf = t;
+    if (byVf) { L.lastId = L.vf.id; tf = Math.min(t, (L.vf.t - L.t0) / 1000); }
+    const tLast = L.fr.t.length ? L.fr.t[L.fr.t.length - 1] : -1;
+    if (tf <= tLast + 0.004) tf = tLast + 0.004; // 시각은 항상 커져야 한다
     const r = detect(cam, now - L.t0);
     // 카메라가 기울어 있으면 그만큼 관절 좌표를 바로 세워 담는다
     const lv = L.lvl;
     if (lv.src === 'sensor') { const g = sensorGravity(L.front); if (g) { lv.g = smoothGravity(lv.g, g); lv.sum[0] += lv.g[0]; lv.sum[1] += lv.g[1]; lv.sum[2] += lv.g[2]; lv.n++; } }
-    L.fr.t.push(t); L.fr.lm.push(r ? r.lm : null); L.fr.w.push(r ? (lv.g ? levelWorld(r.w, levelMatrix(rollOnly(lv.g))) : r.w) : null);
+    L.fr.t.push(tf); L.fr.lm.push(r ? r.lm : null); L.fr.w.push(r ? (lv.g ? levelWorld(r.w, levelMatrix(rollOnly(lv.g))) : r.w) : null);
   }
   if (!L.an || now - L.lastAn > L.gap) {
-    L.an = analyze(L.fr, { stroke: st.stroke, hand: st.hand, level: L.level, neutral: 'auto', live: true, causal: true });
+    L.an = liveAnalyze(L, t);
     L.lastAn = now; L.gap = Math.max(300, (performance.now() - now) * 8); // 오래 찍어 계산이 무거워지면 간격을 늘린다
     sayNewSwing(L, t);
   }
@@ -364,7 +413,7 @@ function liveTick() {
   // 사용자가 끝낼 때까지 계속 찍는다. 다만 기기 메모리를 지키려고 30분이 되면 저장하고 멈춘다.
   if (t > 1800) { toast('30분이 되어 저장하고 멈췄습니다', 5000); stopLive(true); }
 }
-// 방금 끝난 스윙을 한 번만 말한다. 임팩트 1초 뒤까지 기다려, 준비 동작을 스윙으로 잘못 보고 먼저 말하는 일을 막는다.
+// 방금 끝난 스윙을 한 번만 말한다. 임팩트 0.85초 뒤, 손이 잦아든 다음에 말해 준비 동작을 스윙으로 잘못 보고 먼저 말하는 일을 막는다.
 function sayNewSwing(L, t) {
   if (!st.voice) return;
   const sw = L.an.swings;
@@ -372,8 +421,31 @@ function sayNewSwing(L, t) {
   for (let i = sw.length - 1; i >= 0; i--) if (t >= Math.max(sw[i].tScore, sw[i].tI + 0.85) && sw[i].tI > L.saidTI + 1.0) { k = i; break; }
   if (k < 0) return;
   const s = sw[k];
+  // 손이 아직 빠르게 움직이는 중이면 조금 더 기다린다(길어야 임팩트 1.6초 뒤까지). 테이크백의 작은 속도 봉우리가 스윙으로 잡힌 채
+  // 0.85초가 지나면, 0.9초 뒤에 오는 진짜 임팩트보다 먼저 말해 버리고 진짜 스윙은 건너뛰었다.
+  const S = L.an.S;
+  let moving = 0, after = 0;
+  for (let i = S.n - 1; i >= 0 && S.t[i] > s.tI + 0.15; i--) {
+    if (S.speed[i] > after) after = S.speed[i];
+    if (S.t[i] > S.t[S.n - 1] - 0.25 && S.speed[i] > moving) moving = S.speed[i];
+  }
+  if (moving >= s.peakSpeed * 0.6 && t < s.tI + 1.6) return;
+  // 이 봉우리 뒤에 더 빠른 움직임이 이미 나왔으면 그쪽이 진짜 임팩트다(맨 끝 0.7초는 아직 스윙으로 세지 않으므로 여기서 따로 본다)
+  if (after > s.peakSpeed && t < s.tI + 2.5) return;
   let prev = null;
   for (let i = k - 1; i >= 0; i--) if (sw[i].stroke === s.stroke) { prev = sw[i]; break; }
+  // 타구음으로 본 타점 타이밍: 타구마다 (소리 − 영상) 차이를 이 촬영의 앞선 타구들과 견준다. 말하지 않고 지나간 스윙도 차례대로 잰다.
+  if (L.tap) {
+    let snd = null;
+    for (let i = 0; i <= k; i++) {
+      const x = sw[i];
+      if (x.timing !== undefined || x.tI <= L.timedTI) continue;
+      snd = snd || L.tap.peek(L.t0);
+      const h = hitAt(snd, x);
+      if (h && h.hit) { x.timing = timingOf(L.dts, h.dt) || { off: null }; L.dts.push(h.dt); } else x.timing = { off: null, miss: true };
+      L.tims.push({ tI: x.tI, timing: x.timing }); L.timedTI = x.tI;
+    }
+  }
   const line = coachLine(s, prev, L.an);
   if (!line) return; // 말하지 않기로 한 움직임은 '말한 스윙'으로 치지 않는다 (바로 뒤의 진짜 스윙을 막지 않게)
   L.saidTI = s.tI;
@@ -503,14 +575,15 @@ function renderResult() {
   // 풋워크·준비 측정 카드 (채점에는 넣지 않는다)
   const ft = an.summary.foot;
   const sd = an.sound, msT = (v) => (Number.isFinite(v) ? `${v >= 0 ? '+' : '−'}${Math.abs(Math.round(v * 1000))}ms` : '–');
-  const soundHtml = !sd ? '' : `<div class="card" id="soundCard"><h3>타구음 확인 <span class="badge" style="margin-left:6px">채점 제외</span></h3><p class="sub">소리가 스스로 스윙을 찾지 않고, 영상이 잡은 임팩트 앞뒤 ${sd.win}초 안에서만 들었습니다. 그 밖의 소리는 옆 코트 소리로 보고 버립니다.</p>
+  const soundHtml = !sd ? '' : `<div class="card" id="soundCard"><h3>타구음·타점 타이밍 <span class="badge" style="margin-left:6px">채점 제외</span></h3><p class="sub">소리가 스스로 스윙을 찾지 않고, 영상이 잡은 임팩트 앞뒤 ${sd.win}초 안에서만 들었습니다. 그 밖의 소리는 옆 코트 소리로 보고 버립니다.</p>
     <div class="tbl-wrap"><table class="wrap"><thead><tr><th>항목</th><th>값</th><th>뜻</th></tr></thead><tbody style="cursor:default">
     <tr><td>소리가 잡힌 스윙</td><td>${sd.hits} / ${sd.n}개</td><td>안 잡힌 스윙은 공 없이 한 빈 스윙이거나 소리가 묻힌 것입니다</td></tr>
     <tr><td>영상 임팩트와 소리의 차이</td><td>${msT(sd.med)}${Number.isFinite(sd.spread) ? ` (흩어짐 ±${Math.round(sd.spread * 1000)}ms)` : ''}</td><td>차이는 기기마다 일정하게 생기는 지연이고, 흩어짐이 작을수록 영상만으로 잡은 임팩트 시각이 믿을 만합니다</td></tr>
+    <tr><td>타점 타이밍</td><td>${Number.isFinite(sd.thr) ? (sd.early + sd.late ? `<b class="warn">밀린 타점 ${sd.early}개 · 서두른 스윙 ${sd.late}개</b>` : '<b class="good">모두 고름</b>') : '타구음 5개부터'}</td><td>${Number.isFinite(sd.thr) ? `타구음이 내 평소 자리보다 ${Math.round(sd.thr * 1000)}ms 넘게 일찍 나면 스윙이 다 나오기 전에 맞은 것(밀린 타점), 늦게 나면 스윙이 지나간 뒤 맞은 것(서두른 스윙)으로 봅니다` : '타구음이 잡힌 스윙이 5개 이상이면, 다른 타구들과 견줘 유난히 일찍·늦게 맞은 스윙을 가립니다'}</td></tr>
     <tr><td>스윙과 상관없는 날카로운 소리</td><td>${sd.stray}번 (그중 내 타구음만큼 큰 것 ${sd.strayLoud}번)</td><td>소리만으로 스윙을 찾았다면 속았을 횟수입니다. ${Math.round(sd.dur)}초 동안 들은 값</td></tr>
     </tbody></table></div>
     ${st.snd && st.snd.mic ? `<p class="sub" style="margin:8px 0 0">쓴 마이크: ${esc(st.snd.mic)}${BT_MIC.test(st.snd.mic) ? ' · 이어폰 마이크로 녹음됐습니다. 코치 목소리가 뭉개졌다면 「소리 녹음」을 끄세요.' : ''}</p>` : ''}
-    <p class="sub" style="margin:8px 0 0">스윙별: ${sd.per.map((p, i) => `<b>${i + 1}</b> ${p.hit ? msT(p.dt) : '소리 없음'}`).join(' · ')}</p></div>`;
+    <p class="sub" style="margin:8px 0 0">스윙별(내 평소 자리와의 차이): ${sd.per.map((p, i) => `<b>${i + 1}</b> ${!p.hit ? '소리 없음' : p.off ? `<b class="warn">${msT(p.dev)} ${p.off === 'early' ? '밀림' : '서두름'}</b>` : msT(p.dev)}`).join(' · ')}</p></div>`;
   const footHtml = !ft ? '' : `<div class="card"><h3>풋워크·준비 측정 <span class="badge" style="margin-left:6px">채점 제외</span></h3><p class="sub">다리가 보인 스윙 ${ft.n}개의 임팩트 순간을 잰 값입니다. 공개 영상 13편에서 이 값들은 수준에 따라 뚜렷하게 갈리지 않아 아직 점수에는 넣지 않습니다.</p>
     <div class="tbl-wrap"><table class="wrap"><thead><tr><th>항목</th><th>내 값</th><th>참고 (같은 방식으로 잰 값)</th></tr></thead><tbody style="cursor:default">
     <tr><td>스탠스</td><td>오픈 ${ft.open} · 세미오픈 ${ft.semi} · 뉴트럴·클로즈 ${ft.closed}</td><td>선수 연습: 오픈 14 · 세미오픈 37 · 뉴트럴·클로즈 42</td></tr>
