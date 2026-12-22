@@ -80,3 +80,48 @@ export function handStep(H, v, t) {
   H.hand = now;
   return now;
 }
+
+// ── 보조 판별: 라켓이 화면에서 안 가려질 때(뒤에서 찍어 두 손목이 함께 안 보이거나, 멀어서 라켓이 작을 때) 손목 움직임으로 추정한다.
+// 한 손으로 치는 스윙(두 손목이 0.3m 넘게 떨어져 있음)에서 더 빠른 손목에 한 표. 양손 백핸드(받치는 손이 더 빠르다)와
+// 머리 위 동작(서브는 토스하는 손이 더 빠르게 잡힌다)은 표를 주지 않는다.
+// 왼손잡이가 뒤에서 찍은 실제 촬영(88초)에서 라켓 방식은 끝날 때까지 0표였고 이 방식은 왼손 7 : 오른손 0이었다(62초에 정함).
+// 공개 영상 25편에서는 4편만 정했고(손을 아는 오른손 선수 영상은 오른손 25 : 왼손 8로 맞음), 표가 적거나 엇갈린 21편은 정하지 않았다.
+// 라켓 방식보다 덜 확실하므로 라켓 표가 없을 때만 쓰고, 화면에 「추정」이라고 알려 한 번에 바꿀 수 있게 한다.
+const MV_SEP = 0.3, MV_RATIO = 1.5, MV_MIN = 2.5;
+export const MOVE_LEAD = 4, MOVE_TIMES = 3;
+const wristSpeed = (fr, i, j) => {
+  const a = fr.w[i - 2], b = fr.w[i + 2];
+  if (!a || !b) return 0;
+  const dt = fr.t[i + 2] - fr.t[i - 2];
+  if (!(dt > 0) || dt > 0.5) return 0;
+  return Math.hypot(b[j * 3] - a[j * 3], b[j * 3 + 1] - a[j * 3 + 1], b[j * 3 + 2] - a[j * 3 + 2]) / dt;
+};
+// fr의 i0번째 장면부터 본다. 반환: 속도 봉우리마다 { t, v }(v는 'R'·'L'·null). 뒤쪽 0.5초가 아직 안 찍힌 봉우리는 내지 않는다(실시간에서 다음에 다시 본다).
+export function moveVotes(fr, i0 = 0) {
+  const n = fr.t.length, a = Math.max(2, i0), out = [];
+  if (n - a < 6) return out;
+  const vl = new Float32Array(n), vr = new Float32Array(n), mx = new Float32Array(n);
+  for (let i = a; i < n - 2; i++) { vl[i] = wristSpeed(fr, i, 15); vr[i] = wristSpeed(fr, i, 16); mx[i] = Math.max(vl[i], vr[i]); }
+  const tEnd = fr.t[n - 1], tBeg = fr.t[a];
+  for (let i = a; i < n - 2; i++) {
+    const m = mx[i], t = fr.t[i];
+    if (m < MV_MIN || tEnd - t < 0.5 || t - tBeg < 0.5 || !fr.w[i]) continue;
+    let top = true;
+    for (let k = i - 1; k >= a && t - fr.t[k] < 0.5; k--) if (mx[k] > m) { top = false; break; }
+    for (let k = i + 1; top && k < n && fr.t[k] - t < 0.5; k++) if (mx[k] >= m) top = false;
+    if (!top) continue;
+    let over = false;
+    for (let k = i; k >= 0 && t - fr.t[k] <= 0.4 && !over; k--) { const q = fr.w[k]; if (q && (q[46] < q[1] || q[49] < q[1])) over = true; }
+    for (let k = i + 1; k < n && fr.t[k] - t <= 0.4 && !over; k++) { const q = fr.w[k]; if (q && (q[46] < q[1] || q[49] < q[1])) over = true; }
+    const w = fr.w[i], sep = Math.hypot(w[45] - w[48], w[46] - w[49], w[47] - w[50]);
+    out.push({ t, v: over || sep < MV_SEP ? null : vl[i] >= vr[i] * MV_RATIO ? 'L' : vr[i] >= vl[i] * MV_RATIO ? 'R' : null });
+  }
+  return out;
+}
+// 표가 한쪽으로 뚜렷이 기울었을 때만 정한다: 4표 넘게 앞서고, 반대쪽의 3배 이상.
+export function moveHand(votes) {
+  let l = 0, r = 0;
+  for (const x of votes) { if (x.v === 'L') l++; else if (x.v === 'R') r++; }
+  const hand = Math.abs(l - r) >= MOVE_LEAD && Math.max(l, r) >= MOVE_TIMES * Math.min(l, r) ? (l > r ? 'L' : 'R') : null;
+  return { hand, l, r };
+}

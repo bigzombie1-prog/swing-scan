@@ -11,7 +11,7 @@ import { speak, hush, coachLine, closingLine, voiceSupported, spoken, prepState 
 import { installHtml } from './pwa.js';
 import { decodeSound, tapSound, matchHits, hitAt, timingOf } from './sound.js';
 import { ballSize, newBallFinder, bodyCaps, findBall, packBall, unpackBall, buildTracks, ballEvents, fuseSound } from './ball.js';
-import { initRacket, racketBoxes, racketSnap, racketFind, racketReady, voteFrom, handStep, newHandState } from './hand.js';
+import { initRacket, racketBoxes, racketSnap, racketFind, racketReady, voteFrom, handStep, newHandState, moveVotes, moveHand } from './hand.js';
 import { applyLevel, levelMatrix, levelWorld, tiltOf, gravityOf, rollOnly, estimateTilt, grayOf, startSensor, stopSensor, sensorGravity, smoothGravity } from './level.js';
 
 const $ = (id) => document.getElementById(id);
@@ -64,7 +64,8 @@ function seg(el, cb, toggle = false) {
 // 손 단추: '자동'일 때는 지금 보고 있는 손을 단추 글자에 함께 보여 준다
 function showHand() {
   setSeg($('handSeg'), st.handAuto ? 'auto' : st.hand);
-  $('handSeg').querySelector('[data-v="auto"]').textContent = st.handAuto ? `자동 · ${st.hand === 'R' ? '오른손' : '왼손'}` : '자동';
+  // 끝의 물음표: 이번 영상에서 치는 손을 확인하지 못해 지난번 손을 그대로 쓰고 있다는 표시
+  $('handSeg').querySelector('[data-v="auto"]').textContent = st.handAuto ? `자동 · ${st.hand === 'R' ? '오른손' : '왼손'}${st.handBy === 'none' ? '?' : ''}` : '자동';
 }
 function setSeg(el, v) { el.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x.dataset.v === String(v))); }
 
@@ -219,7 +220,9 @@ async function loadVideo(blob, name, opts = {}) {
         if (k % 15 === 0) lums.push(luma(vid));
         st.progress = t / dur;
       }
-      if (HV) { await Promise.race([Promise.all(hvJobs), sleep(5000)]); fr.handSeen = { hand: HV.hand, r: HV.r, l: HV.l, locked: HV.locked }; }
+      if (HV) { await Promise.race([Promise.all(hvJobs), sleep(5000)]); fr.handSeen = { hand: HV.hand, r: HV.r, l: HV.l, locked: HV.locked, by: HV.hand ? 'racket' : null }; }
+      // 라켓으로 못 정했으면(뒤에서 찍어 두 손목이 함께 안 보일 때 등) 손목 움직임으로 추정한다
+      if (st.handAuto && !(fr.handSeen && fr.handSeen.hand)) { const mv = moveHand(moveVotes(fr)); fr.handSeen = { ...(fr.handSeen || {}), hand: mv.hand, by: mv.hand ? 'move' : null, ml: mv.l, mr: mv.r }; }
       fr.ball = B.c; fr.ballAsp = B.asp; fr.ballShaky = (B.shaky || 0) / Math.max(1, B.n);
       st.perf = { fast, analyzeMs: Math.round(performance.now() - t0), frames: fr.t.length, ballMs: B.n ? +(B.ms / B.n).toFixed(1) : null };
       const ok = lums.filter(Number.isFinite);
@@ -240,7 +243,11 @@ async function loadVideo(blob, name, opts = {}) {
     }
     // 라켓을 보고 손이 정해졌으면 그 손으로 채점한다(점수로 견줘 손을 바꾸는 것은 하지 않는다: 오른손 포핸드와 왼손 백핸드는 자세만으로 구별되지 않는다)
     const seen = st.handAuto && !opts.id && fr.handSeen && fr.handSeen.hand;
-    if (seen && seen !== st.hand) { st.hand = seen; localStorage.setItem('swingscan.hand', seen); showHand(); toast(`라켓을 ${seen === 'R' ? '오른손' : '왼손'}에 든 것으로 보고 채점합니다`, 4000); }
+    if (seen && seen !== st.hand) { st.hand = seen; localStorage.setItem('swingscan.hand', seen); showHand(); toast(fr.handSeen.by === 'move' ? `손목 움직임을 보고 ${seen === 'R' ? '오른손' : '왼손'}으로 추정해 채점합니다` : `라켓을 ${seen === 'R' ? '오른손' : '왼손'}에 든 것으로 보고 채점합니다`, 4000); }
+    // 이 영상의 치는 손을 어떻게 정했나: racket(라켓을 봄)·move(손목 움직임으로 추정)·none(확인 못 함, 지난번 손 그대로)·manual(직접 고름)·saved(예전 기록)
+    st.handBy = opts.id ? (opts.handBy || 'saved') : !st.handAuto ? 'manual' : seen ? (fr.handSeen.by || 'racket') : 'none';
+    showHand();
+    if (st.handBy === 'none') toast(`치는 손을 확인하지 못해 ${st.hand === 'R' ? '오른손' : '왼손'}으로 채점했습니다. 다르면 결과 위에서 바꿔 주세요`, 6000);
     st.fr = fr; st.brightness = bright; st.handFlipped = !!seen; st.causal = !!opts.live; st.rungLock = opts.rung || null; st.fromHistory = !!opts.id;
     st.sessionId = opts.id || Date.now(); st.date = opts.date || Date.now();
     // 타구음 확인용 소리: 실시간은 촬영 때 적어 둔 것, 그 밖에는 영상 파일에서 풀어 읽는다
@@ -340,7 +347,7 @@ async function save() {
   const an = st.an;
   if (!an || !an.summary || !st.blob) return false;
   const meta = {
-    id: st.sessionId, date: st.date, name: st.name, stroke: st.stroke, hand: st.hand, level: an.level, auto: st.level === 'auto',
+    id: st.sessionId, date: st.date, name: st.name, stroke: st.stroke, hand: st.hand, handBy: st.handBy || 'saved', level: an.level, auto: st.level === 'auto',
     avg: an.summary.avg, best: an.summary.best, scores: an.summary.scores, n: an.swings.length,
     conf: an.quality.conf, hasVideo: st.blob.size <= MAX_SAVE, live: !!st.causal,
     checks: an.summary.per.map((p) => ({ key: p.key, short: p.short, avg: p.avg })),
@@ -432,7 +439,7 @@ async function startLive() {
     rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
     rec.start(1000);
     st.live = { ball: BALL_ON ? { F: null, c: [], off: false } : null, balls: [], stream, fr: newFrames(), t0: performance.now(), lastT: -1, lastAn: 0, gap: 300, saidTI: -1, mirror: st.selfie, level: liveLevel(), an: null, rec, chunks, lock: null, tap, front, lvl,
-      body: { run: null, last: undefined, at: null, asked: false }, hand: handSt, vf: null, vfAt: 0, vfM: -1, vfOff: null, lastId: -1, hist: [], runBase: 0, dts: [], tims: [], timedTI: -1 };
+      body: { run: null, last: undefined, at: null, asked: false }, hand: handSt, mv: st.handAuto ? { votes: [], lastT: -1, at: 0, hand: null, asked: false } : null, vf: null, vfAt: 0, vfM: -1, vfOff: null, lastId: -1, hist: [], runBase: 0, dts: [], tims: [], timedTI: -1 };
     watchFrames(st.live);
     // 화면이 꺼지면 분석도 멈추므로 촬영 중에는 화면을 켜 둔다
     if (navigator.wakeLock) navigator.wakeLock.request('screen').then((l) => { if (st.live) st.live.lock = l; else l.release(); }, () => {});
@@ -508,6 +515,34 @@ function liveHandStep(L, lm, t) {
     if (st.voice) speak(hand === 'R' ? '오른손으로 봅니다.' : '왼손으로 봅니다.');
   }, () => { H.fly = false; H.off = true; });
 }
+// 라켓으로 치는 손을 못 정한 동안의 보조: 2초마다 최근 8초의 손목 움직임 표를 쌓아 추정하고,
+// 그래도 모르면 한 번만 "확인하지 못했다"고 알린다(지난번 손을 말없이 쓰면 포핸드·백핸드가 통째로 뒤바뀐 채 끝까지 간다).
+function liveHandCheck(L, t) {
+  const M = L.mv;
+  if (!M || M.hand || (L.hand && L.hand.hand)) return;
+  if (t - M.at >= 2) {
+    M.at = t;
+    for (const x of moveVotes(L.fr, Math.max(0, indexAt(L.fr.t, t - 8)))) if (x.t > M.lastT) { M.votes.push(x); M.lastT = x.t; }
+    const hand = moveHand(M.votes).hand;
+    if (hand) {
+      M.hand = hand;
+      if (hand === st.hand) return;
+      st.hand = hand; localStorage.setItem('swingscan.hand', hand); showHand();
+      L.hist = []; L.runBase = 0; L.lastAn = 0; // 손이 바뀌었으니 지금까지의 스윙은 새 손 기준으로 다시 잰다
+      toast(`손목 움직임을 보고 ${hand === 'R' ? '오른손' : '왼손'}으로 추정해 채점합니다`, 4000);
+      if (st.voice) speak(hand === 'R' ? '오른손으로 봅니다.' : '왼손으로 봅니다.');
+      return;
+    }
+  }
+  // 알리는 때: 전신이 들어오고 5초가 지났고, 방금 친 스윙의 코치 말과 겹치지 않을 때
+  if (M.asked || L.body.at === null || t - L.body.at < 5) return;
+  const sw = L.an ? L.an.swings : [];
+  if (sw.length && t - sw[sw.length - 1].tI < 2.5) return;
+  M.asked = true;
+  const name = st.hand === 'R' ? '오른손' : '왼손';
+  toast(`치는 손을 아직 확인하지 못해 ${name}으로 채점하고 있습니다. 다르면 멈추고 치는 손을 골라 주세요`, 6000);
+  if (st.voice) speak(`치는 손을 확인하지 못했습니다. ${name}으로 봅니다.`);
+}
 // 실시간 공 찾기: 장면마다 후보를 적는다. 기기가 느려 장면당 14ms 넘게 걸리면 이 촬영에서는 끈다(자세 인식이 먼저다).
 function liveBallStep(L, lm) {
   const B = L.ball, i = B.c.length;
@@ -569,6 +604,7 @@ function liveTick() {
     L.an = liveAnalyze(L, t);
     L.lastAn = now; L.gap = Math.max(300, (performance.now() - now) * 8); // 오래 찍어 계산이 무거워지면 간격을 늘린다
     sayNewSwing(L, t);
+    liveHandCheck(L, t);
   }
   drawScan(ctx, { an: L.an, fr: L.fr, time: t, source: cam, srcW: cam.videoWidth, srcH: cam.videoHeight, mirror: L.mirror, live: true, waitBody: L.body.at === null, target: st.target, skeleton: st.skeleton });
   const sw = L.an.swings;
@@ -632,6 +668,11 @@ async function stopLive(keep) {
     L.fr.level = { ...levelInfo(L.lvl.src, tl.roll, L.lvl.est), applied: true };
   } else L.fr.level = { applied: false, src: null, why: L.lvl.why };
   L.fr.startAt = L.body.at ?? 1e9;
+  // 치는 손: 라켓으로 정했으면 그 손, 아니면 찍은 것 전체의 손목 움직임으로 한 번 더 추정한다(촬영 중보다 표가 많다)
+  if (st.handAuto) {
+    if (L.hand && L.hand.hand) L.fr.handSeen = { hand: L.hand.hand, by: 'racket' };
+    else { const mv = moveHand(moveVotes(L.fr)); L.fr.handSeen = { hand: mv.hand, by: mv.hand ? 'move' : null, ml: mv.l, mr: mv.r }; }
+  }
   if (L.ball && L.ball.wk) { L.ball.off = true; try { L.ball.wk.terminate(); } catch (e) { /* 이미 끝남 */ } L.fr.ball = L.ball.c; L.fr.ballAsp = L.ball.asp; L.fr.ballShaky = (L.ball.shaky || 0) / Math.max(1, L.ball.got); st.liveBall = { frames: L.ball.c.length, sent: L.ball.sent, got: L.ball.got }; }
   if (L.lock) L.lock.release().catch(() => {});
   if (st.voice) { if (keep && L.an && L.an.swings.length) speak(closingLine(L.an)); else hush(); }
@@ -733,10 +774,14 @@ function renderResult() {
   const q = an.quality;
   const qHtml = `<div class="card"><h3>촬영 품질 · 신뢰도 ${pctTxt(q.conf)}</h3><p class="sub">아래 항목이 좋을수록 수치가 믿을 만합니다.</p>${q.items
     .map((i) => `<div class="q"><i class="${i.ok}">${i.ok === 'good' ? '✓' : '!'}</i><b>${i.title}</b><span>${esc(i.detail)}</span></div>`).join('')}</div>`;
+  // 치는 손을 확인하지 못했거나 손목 움직임으로 추정했을 때: 손이 틀리면 포핸드·백핸드가 통째로 뒤바뀌므로 맨 위에서 알리고 한 번에 바꿀 수 있게 한다
+  const hName = st.hand === 'R' ? '오른손' : '왼손', oName = st.hand === 'R' ? '왼손' : '오른손';
+  const handHtml = st.handBy === 'none' ? `<div class="card" style="border-color:var(--warn)"><h3>치는 손을 확인하지 못했습니다</h3><p class="sub">라켓 든 손이 화면에서 또렷이 보이지 않아, 지난번에 쓰던 <b>${hName}</b>으로 채점했습니다. 손이 다르면 포핸드와 백핸드가 서로 뒤바뀌어 나옵니다.</p><button class="btn small" id="btnHandFlip">${oName}으로 바꾸기</button></div>`
+    : st.handBy === 'move' ? `<div class="card"><h3>치는 손을 ${hName}으로 추정했습니다</h3><p class="sub">라켓이 또렷이 보이지 않아, 한 손으로 칠 때 더 빠르게 움직인 손목을 보고 정했습니다. 다르면 바꿔 주세요.</p><button class="btn small" id="btnHandFlip">${oName}으로 바꾸기</button></div>` : '';
   const sg = st.suggest;
   const sgHtml = sg ? `<div class="card" style="border-color:var(--warn)"><h3>설정이 영상과 다른 것 같습니다</h3><p class="sub">${sg.mixed ? `이 영상에는 ${st.stroke === 'forehand' ? '백핸드' : '포핸드'}도 ${sg.other}개 섞여 있는 것 같습니다. <b>자동</b>으로 두면 스윙 ${sg.n}개를 각각 가려서 채점합니다.` : `이 영상은 <b>${STROKES[sg.stroke].name} · ${sg.hand === 'R' ? '오른손' : '왼손'}</b>으로 볼 때 훨씬 자연스럽습니다 (평균 ${sg.avg}점).`}</p><button class="btn small" id="btnSuggest">${sg.mixed ? '자동' : `${STROKES[sg.stroke].name} · ${sg.hand === 'R' ? '오른손' : '왼손'}`}으로 바꾸기</button></div>` : '';
   if (!an.summary) {
-    el.innerHTML = `${sgHtml}<div class="card"><h3>스윙을 찾지 못했습니다</h3><p class="sub">위쪽의 동작 종류(자동·포핸드·백핸드·서브)와 오른손·왼손 설정이 영상과 맞는지 확인해 주세요. 설정을 바꾸면 바로 다시 계산합니다.</p></div>${qHtml}`;
+    el.innerHTML = `${handHtml}${sgHtml}<div class="card"><h3>스윙을 찾지 못했습니다</h3><p class="sub">위쪽의 동작 종류(자동·포핸드·백핸드·서브)와 오른손·왼손 설정이 영상과 맞는지 확인해 주세요. 설정을 바꾸면 바로 다시 계산합니다.</p></div>${qHtml}`;
     return;
   }
   const sm = an.summary, cfg = an.cfg, sel = an.swings[st.sel] || an.swings[0];
@@ -839,7 +884,7 @@ function renderResult() {
       .map((f) => `<li><b>${f.title}</b><span>${f.mine}</span>${briefOf(f.key) ? `<span><em>이유</em> ${briefOf(f.key)}</span>` : ''}<span><em>연습</em> ${f.drill}</span></li>`).join('')}</ol></div>`
     : `<div class="card fix"><h3>고칠 것이 없습니다</h3><p class="sub" style="margin:0">${lv.name} 기준으로 모든 항목이 90% 이상입니다. 지금 자세를 반복해 굳히세요.</p></div>`;
   const lowHtml = q.conf < 0.6 ? `<div class="card" style="border-color:var(--warn)"><h3>촬영 상태 때문에 점수가 흔들릴 수 있습니다</h3><p class="sub" style="margin:0">${q.items.filter((i) => i.ok !== 'good').slice(0, 2).map((i) => esc(i.detail)).join(' ')}</p></div>` : '';
-  el.innerHTML = `${sgHtml}
+  el.innerHTML = `${handHtml}${sgHtml}
   <div class="kpis">
     <div class="kpi gold"><small>평균 점수</small><b>${sm.avg}<em>점</em></b></div>
     <div class="kpi"><small>최고 (${sm.bestIdx + 1}회차)</small><b>${sm.best}<em>점</em></b></div>
@@ -865,6 +910,14 @@ function renderResult() {
 }
 $('tab-result').addEventListener('toggle', (e) => { if (e.target.id === 'more') st.more = e.target.open; }, true);
 $('tab-result').addEventListener('click', (e) => {
+  if (e.target.id === 'btnHandFlip') {
+    // 사용자가 직접 바로잡은 손은 '자동'을 풀고 그 손으로 굳힌다(다음 촬영에서 또 틀리지 않게)
+    st.hand = st.hand === 'R' ? 'L' : 'R'; st.handAuto = false; st.handBy = 'manual';
+    localStorage.setItem('swingscan.handAuto', '0'); localStorage.setItem('swingscan.hand', st.hand);
+    showHand(); reanalyze(); renderHistory();
+    toast(`치는 손을 ${st.hand === 'R' ? '오른손' : '왼손'}으로 정했습니다. 위의 「자동」을 누르면 다시 자동으로 찾습니다`, 5000);
+    return;
+  }
   if (e.target.id === 'btnSuggest' && st.suggest) {
     st.stroke = st.suggest.stroke; st.hand = st.suggest.hand;
     setSeg($('strokeSeg'), st.stroke); showHand();
@@ -1031,7 +1084,7 @@ $('tab-history').addEventListener('click', async (e) => {
   st.stroke = meta.stroke; st.hand = meta.hand;
   setSeg($('strokeSeg'), st.stroke); showHand();
   setTab('result');
-  await loadVideo(data.blob, meta.name, { ball: data.ball || undefined, ballAsp: data.ballAsp, frames: unpackFrames(data.frames), level: data.level || undefined, startAt: data.startAt ?? undefined, sound: data.sound, id: meta.id, date: meta.date, brightness: data.brightness, live: !!meta.live, rung: meta.live && meta.auto && LEVELS[meta.level] ? meta.level : null });
+  await loadVideo(data.blob, meta.name, { ball: data.ball || undefined, ballAsp: data.ballAsp, frames: unpackFrames(data.frames), level: data.level || undefined, startAt: data.startAt ?? undefined, sound: data.sound, id: meta.id, date: meta.date, handBy: meta.handBy, brightness: data.brightness, live: !!meta.live, rung: meta.live && meta.auto && LEVELS[meta.level] ? meta.level : null });
   renderHistory();
 });
 
@@ -1218,7 +1271,7 @@ seg($('tabs'), setTab);
 seg($('strokeSeg'), (v) => { st.stroke = v; if (st.mode === 'review') reanalyze(); renderHistory(); });
 seg($('handSeg'), (v) => {
   st.handAuto = v === 'auto';
-  if (!st.handAuto) st.hand = v;
+  if (!st.handAuto) { st.hand = v; st.handBy = 'manual'; }
   localStorage.setItem('swingscan.handAuto', st.handAuto ? '1' : '0'); localStorage.setItem('swingscan.hand', st.hand);
   showHand();
   if (st.mode === 'review' && !st.handAuto) reanalyze();
