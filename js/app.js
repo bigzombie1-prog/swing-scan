@@ -691,7 +691,7 @@ function loop() {
   requestAnimationFrame(loop);
   const cfg = STROKES[st.stroke];
   if (st.mode === 'idle') {
-    drawIdle(ctx, `연습 시작을 누르거나 ${cfg.name} 영상을 불러오세요`, ['전신이 보이게 · 2~4m 거리', cfg.key === 'serve' ? '정면 또는 옆에서 · 밝은 곳' : '정면이나 뒤에서 · 밝은 곳', '같은 동작을 3~10개 연속으로', '영상은 이 기기 밖으로 나가지 않습니다']);
+    drawIdle(ctx, `연습 시작을 누르거나 ${cfg.name} 영상을 불러오세요`, ['전신이 보이게 · 2~4m 거리', cfg.key === 'serve' ? '정면 또는 옆에서 · 밝은 곳' : '뒤나 비스듬한 뒤에서 · 밝은 곳', '같은 동작을 8개 이상 연속으로', '영상은 이 기기 밖으로 나가지 않습니다']);
   } else if (st.mode === 'analyzing') {
     drawProgress(ctx, st.progress, st.busyLabel, st.partial);
     $('busyText').textContent = `${st.busyLabel} ${Math.round(st.progress * 100)}%`;
@@ -770,7 +770,7 @@ function chainSvg(s) {
   return `<svg viewBox="0 0 ${w} ${h}" width="100%" role="img" aria-label="힘 전달 순서 그래프">${g}</svg>`;
 }
 const GUIDE = `<div class="card"><h3>이렇게 찍으면 정확합니다</h3><p class="sub">카메라 1대로 몸의 각도를 추정하기 때문에 촬영 조건이 결과를 좌우합니다.</p>
-<ol class="guide"><li>머리부터 발까지 <b>전신</b>이 화면에 들어오게</li><li>카메라는 허리~가슴 높이, <b>2~4m</b> 거리에 고정</li><li>포핸드·백핸드는 <b>정면</b>에서, 서브는 정면 또는 옆에서</li><li>밝은 곳에서, 뒤에 다른 사람이 지나가지 않게</li><li>같은 동작을 <b>3~10개</b> 연속으로</li></ol></div>
+<ol class="guide"><li>머리부터 발까지 <b>전신</b>이 화면에 들어오게</li><li>카메라는 허리~가슴 높이, <b>2~4m</b> 거리에 고정</li><li>포핸드·백핸드는 <b>뒤나 비스듬한 뒤</b>에서(등이 보이게), 서브는 정면 또는 옆에서</li><li>밝은 곳에서, 뒤에 다른 사람이 지나가지 않게</li><li>같은 동작을 <b>8개 이상</b> 연속으로 (채점은 3개부터, 수준 판정은 8개부터)</li></ol></div>
 <div class="card"><h3>무엇을 보여 주나요</h3><p class="sub">스윙을 자동으로 나눠 100점 만점으로 채점하고, 약한 항목의 원인과 연습 방법을 알려 줍니다. 분석한 내용은 이 브라우저에만 저장됩니다.</p></div>`;
 
 function renderResult() {
