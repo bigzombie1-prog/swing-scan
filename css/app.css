@@ -174,3 +174,15 @@ details.th summary { cursor: pointer; font-size: 13px; font-weight: 700; color: 
 .found { display: grid; gap: 8px; margin-top: 10px; }
 .found[hidden] { display: none; }
 .early-line { font-size: 15px; font-weight: 700; color: var(--gold); }
+
+/* 수준 판정 카드 */
+.card.skill .skv { font-size: 22px; font-weight: 800; margin: 6px 0 12px; }
+.card.skill.sk-high .skv { color: var(--good); }
+.card.skill.sk-low .skv { color: var(--gold); }
+.card.skill.sk-hold .skv { color: var(--muted); }
+.skbar { position: relative; height: 10px; border-radius: 999px; background: linear-gradient(90deg, rgba(217,180,90,.35), rgba(217,180,90,.12) 40%, rgba(126,213,143,.12) 60%, rgba(126,213,143,.4)); margin: 0 7px; }
+.skbar .hold { position: absolute; top: 0; bottom: 0; background: var(--line); }
+.skbar .mk { position: absolute; top: 50%; width: 14px; height: 14px; border-radius: 50%; background: var(--text); border: 2px solid var(--bg, #0b1f1e); transform: translate(-50%, -50%); }
+.skends { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-top: 6px; }
+.skwhy { margin: 10px 0 0; padding-left: 18px; color: var(--muted); font-size: 13px; line-height: 1.6; }
+.skwhy li + li { margin-top: 4px; }

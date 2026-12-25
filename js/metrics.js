@@ -3,6 +3,7 @@ import { STROKES, GOOD, colorOf, clamp } from './strokes.js';
 import { STANDARDS, LEVELS, LADDER, passOf } from './standards.js';
 import { findMistakes } from './mistakes.js';
 import { advisable } from './theory.js';
+import { judgeSwing } from './shotmodel.js';
 
 const D = 180 / Math.PI;
 
@@ -586,6 +587,23 @@ export function analyze(fr, opts = {}) {
   });
   // 그라운드 스트로크는 몸통 회전이 거의 없는 손짓을 스윙으로 세지 않는다
   if (cfg.key !== 'serve') swings = swings.filter((s) => s.take > 12);
+  // 섞어 치는 영상(자동)에서는 학습 모델로 한 번 더 가른다: 샷이 아닌 움직임(걷기·공 줍기·빈 동작)과 서브는 그라운드 채점에서 뺀다.
+  // 불러온 영상과 촬영을 끝낸 뒤의 분석에만 쓴다(촬영 중에는 스윙 뒤 0.3초가 아직 없어 판정이 바뀔 수 있다).
+  // 화면 비율을 모르거나 모델을 안 불러 둔 경우(검증 도구 등)는 아무것도 하지 않는다.
+  out.modelNotShot = 0; out.modelServe = 0;
+  out.levelT = swings.map((s) => s.tI); // 수준 판정에 쓰는 스윙 시각: 모델로 거르기 전(수준 모델을 시험한 조건과 같게)
+  // 느린 화면 영상(가장 빠른 스윙도 2.8m/s 아래)은 동작의 박자가 달라 모델이 샷을 놓치므로 쓰지 않는다.
+  const fastEnough = Math.max(...swings.map((s) => s.peakSpeed), 0) >= 2.8;
+  if (mixed && fastEnough && !opts.live && !opts.causal && opts.shotModel !== false) {
+    const asp = opts.asp ?? fr.asp ?? fr.ballAsp;
+    swings = swings.filter((s) => {
+      const j = judgeSwing(fr.t, fr.lm, asp, s.tI, hand);
+      if (!j) return true;
+      if (j.shot < j.cut) { out.modelNotShot++; return false; }
+      if (j.serve >= 0.5) { out.modelServe++; return false; }
+      return true;
+    });
+  }
 
   // 속도는 가장 빠른 스윙과 견준다. 실시간 촬영(causal)에서는 "그 스윙까지" 가장 빨랐던 것과 견준다.
   // 그래야 뒤에 더 빠른 스윙이 나와도, 이미 말해 준 앞 스윙의 점수가 소급해서 깎이지 않는다.

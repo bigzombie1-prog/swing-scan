@@ -12,6 +12,8 @@ import { installHtml } from './pwa.js';
 import { decodeSound, tapSound, matchHits, hitAt, timingOf } from './sound.js';
 import { ballSize, newBallFinder, bodyCaps, findBall, packBall, unpackBall, buildTracks, ballEvents, fuseSound } from './ball.js';
 import { initRacket, racketBoxes, racketSnap, racketFind, racketReady, voteFrom, handStep, newHandState, moveVotes, moveHand } from './hand.js';
+import { setShotModels } from './shotmodel.js';
+import { setLevelModel, judgeLevel, TRIAL, MIN_SWINGS, BAND } from './skill.js';
 import { applyLevel, levelMatrix, levelWorld, tiltOf, gravityOf, rollOnly, estimateTilt, grayOf, startSensor, stopSensor, sensorGravity, smoothGravity } from './level.js';
 
 const $ = (id) => document.getElementById(id);
@@ -229,6 +231,7 @@ async function loadVideo(blob, name, opts = {}) {
       bright = ok.length ? ok.reduce((a, b) => a + b, 0) / ok.length : NaN;
     }
     if (token !== st.token) return;
+    fr.asp = vid.videoWidth > 0 && vid.videoHeight > 0 ? vid.videoWidth / vid.videoHeight : fr.ballAsp; // 학습 모델(스윙 거르기·수준 판정)이 쓰는 화면 가로÷세로
     // 카메라 수평: 실시간 촬영분은 찍을 때 이미 바로 세웠고, 그 밖에는 화면 속 곧은 선으로 기울기를 재어 좌표를 바로 세운다
     if (opts.level) fr.level = opts.level;
     if (opts.ball && !fr.ball) { fr.ball = unpackBall(opts.ball, fr.t.length); fr.ballAsp = opts.ballAsp || 16 / 9; }
@@ -307,6 +310,7 @@ function reanalyze(doSave = true) {
     const L = st.an.ladder;
     localStorage.setItem('swingscan.rung', String(L.locked ? (L.cleared && st.an.swings.length >= 5 ? Math.min(LADDER.length - 1, L.idx + 1) : L.idx) : L.idx));
   }
+  st.an.skill = judgeLevel(st.fr, st.an, { hand: st.hand, handBy: st.handBy, stroke: st.stroke });
   st.an.sound = matchHits(st.snd, st.an.swings);
   st.an.ball = ballInfo(st.fr, st.an, st.snd);
   st.sel = st.an.summary ? st.an.summary.bestIdx : 0;
@@ -883,6 +887,19 @@ function renderResult() {
     ? `<div class="card fix"><h3>지금 고칠 것</h3><p class="sub">${lv.name} 기준으로 채점했습니다. 이것부터 고치면 점수가 가장 빨리 오릅니다.</p><ol>${fixes.slice(0, 2)
       .map((f) => `<li><b>${f.title}</b><span>${f.mine}</span>${briefOf(f.key) ? `<span><em>이유</em> ${briefOf(f.key)}</span>` : ''}<span><em>연습</em> ${f.drill}</span></li>`).join('')}</ol></div>`
     : `<div class="card fix"><h3>고칠 것이 없습니다</h3><p class="sub" style="margin:0">${lv.name} 기준으로 모든 항목이 90% 이상입니다. 지금 자세를 반복해 굳히세요.</p></div>`;
+  // 수준 판정 카드: 고급 이상 / 그 아래 / 판정 보류 세 가지만 말한다. 틀리기 쉬운 조건에서는 판정하지 않는다.
+  const sk = an.skill;
+  const skillHtml = !sk ? '' : (() => {
+    const pos = Math.round(Math.max(0.02, Math.min(0.98, sk.value)) * 100), hasV = Number.isFinite(sk.value);
+    const bar = hasV ? `<div class="skbar" role="img" aria-label="판정 값 ${sk.value.toFixed(2)}, 경계 0.5, 보류 구간 ${0.5 - BAND}~${0.5 + BAND}"><i class="hold" style="left:${(0.5 - BAND) * 100}%;width:${BAND * 200}%"></i><i class="mk" style="left:${pos}%"></i></div><div class="skends"><span>초보·중급</span><span>판정 보류</span><span>고급 이상</span></div>` : '';
+    const head = sk.state === 'high' ? ['sk-high', '고급 이상으로 보입니다'] : sk.state === 'low' ? ['sk-low', '초보·중급으로 보입니다'] : ['sk-hold', '판정 보류'];
+    const r = sk.state === 'high' ? TRIAL.high : TRIAL.low;
+    const body = sk.state === 'hold'
+      ? `<ul class="skwhy">${sk.why.map((w) => `<li>${w.text}</li>`).join('')}</ul>`
+      : `<p class="sub" style="margin:10px 0 0">${sk.n > an.swings.length ? `스윙 동작 ${sk.n}개(채점에서 뺀 ${sk.n - an.swings.length}개 포함)` : `스윙 ${sk.n}개`}의 몸 움직임을 수준이 알려진 공개 영상의 스윙과 견준 결과입니다. 처음 보는 영상으로 시험했을 때 이 판정은 <b style="color:var(--text)">${r[0]}편 중 ${r[1]}편</b>이 맞았습니다.${st.handBy === 'move' ? ' 치는 손은 손목 움직임으로 추정한 것이라, 손이 다르면 판정도 달라질 수 있습니다.' : ''}</p>`;
+    return `<div class="card skill ${head[0]}" id="skillCard"><h3>수준 판정 <span class="badge" style="margin-left:6px">점수와 별개</span></h3><div class="skv">${head[1]}</div>${bar}${body}
+      <details class="th"><summary>어떻게 판정하나요</summary><p class="sub" style="margin:8px 0 0">스윙마다 임팩트 앞뒤 1.3초의 관절 움직임(반대 팔 쓰기·어깨 회전·마무리 높이 등)을 보고, 영상 안 스윙들의 평균으로 정합니다. 수준이 적힌 공개 영상 357편으로 배웠고, 처음 보는 영상 ${TRIAL.videos}편 가운데 ${TRIAL.videos - TRIAL.judged}편은 보류, 판정을 낸 ${TRIAL.judged}편에서 ${TRIAL.right}편이 맞았습니다. 스윙 ${MIN_SWINGS}개 미만·손 미확인·정면 촬영·느린 화면·경계 근처에서는 판정하지 않습니다. 위의 평균 점수와 「내 단계」는 정해 둔 자세 항목의 채점이고, 이 판정은 그와 따로 낸 것이라 서로 다를 수 있습니다. 실제 경기 수준(NTRP)과 같지는 않습니다.</p></details></div>`;
+  })();
   const lowHtml = q.conf < 0.6 ? `<div class="card" style="border-color:var(--warn)"><h3>촬영 상태 때문에 점수가 흔들릴 수 있습니다</h3><p class="sub" style="margin:0">${q.items.filter((i) => i.ok !== 'good').slice(0, 2).map((i) => esc(i.detail)).join(' ')}</p></div>` : '';
   el.innerHTML = `${handHtml}${sgHtml}
   <div class="kpis">
@@ -891,10 +908,10 @@ function renderResult() {
     <div class="kpi"><small>찾은 스윙</small><b>${an.swings.length}<em>개</em></b></div>
     <div class="kpi"><small>촬영 신뢰도</small><b>${Math.round(q.conf * 100)}<em>%</em></b></div>
   </div>
-  ${fixHtml}${lowHtml}
+  ${skillHtml}${fixHtml}${lowHtml}
   <details class="more" id="more"${st.more ? ' open' : ''}><summary>자세히 보기<span>스윙별 점수 · 단계 · 채점 기준 · 촬영 품질</span></summary><div class="more-body">
   ${ladderHtml}
-  <div class="card"><h3>스윙별 채점</h3><p class="sub">${mixed ? `포핸드 ${an.swings.length - nBack}개 · 백핸드 ${nBack}개로 가렸습니다. 각 스윙은 자기 동작의 기준으로 채점합니다. ` : ''}줄을 누르면 그 스윙으로 이동합니다.${an.swings.some((s) => s.checks.some((c) => c.hidden)) ? ' <b style="color:var(--text)">가려짐</b>은 그 순간 관절이 몸에 가려 안 보인 항목으로, 점수에서 뺐습니다.' : ''} 초록 80% 이상 · 노랑 50% 이상 · 빨강 그 아래.</p>
+  <div class="card"><h3>스윙별 채점</h3><p class="sub">${mixed ? `포핸드 ${an.swings.length - nBack}개 · 백핸드 ${nBack}개로 가렸습니다. 각 스윙은 자기 동작의 기준으로 채점합니다. ` : ''}줄을 누르면 그 스윙으로 이동합니다.${an.modelNotShot || an.modelServe ? ` 스윙처럼 보였지만 ${[an.modelNotShot ? `치는 동작이 아닌 움직임 ${an.modelNotShot}개` : '', an.modelServe ? `서브 ${an.modelServe}개` : ''].filter(Boolean).join('와 ')}는 채점에서 뺐습니다.` : ''}${an.swings.some((s) => s.checks.some((c) => c.hidden)) ? ' <b style="color:var(--text)">가려짐</b>은 그 순간 관절이 몸에 가려 안 보인 항목으로, 점수에서 뺐습니다.' : ''} 초록 80% 이상 · 노랑 50% 이상 · 빨강 그 아래.</p>
     <div class="tbl-wrap"><table><thead><tr><th>스윙</th>${head}<th>점수</th></tr></thead><tbody id="swingRows">${rows}</tbody></table></div></div>
   ${stdHtml}
   ${mkHtml}
@@ -1335,6 +1352,15 @@ document.addEventListener('drop', (e) => {
 
 renderResult(); renderCompare(); ui();
 refreshSessions();
+// 학습 모델(스윙 거르기·수준 판정)은 켤 때 한 번 받아 둔다. 못 받으면 그 기능만 빠지고 나머지는 그대로 돈다.
+(async () => {
+  try {
+    const get = (f) => fetch(new URL(`../models/${f}`, import.meta.url)).then((r) => { if (!r.ok) throw new Error(f); return r.json(); });
+    const [shot, serve, level] = await Promise.all([get('shot.json'), get('serve.json'), get('level.json')]);
+    setShotModels({ shot, serve }); setLevelModel(level);
+    if (st.fr && st.mode === 'review') reanalyze(false);
+  } catch (e) { console.warn('학습 모델을 불러오지 못했습니다', e); }
+})();
 requestAnimationFrame(loop);
 
 // 개발 확인용: ?src=영상주소 로 열면 그 영상을 바로 분석한다
