@@ -41,3 +41,12 @@ export async function deleteSession(id) {
   tx.objectStore('data').delete(id);
   return new Promise((res, rej) => { tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); });
 }
+
+// 기록 정보(meta)의 일부만 고친다. 영상·관절 자료는 건드리지 않는다.
+export async function patchMeta(id, patch) {
+  const db = await open();
+  const tx = db.transaction('meta', 'readwrite'), os = tx.objectStore('meta');
+  const rq = os.get(id);
+  rq.onsuccess = () => { if (rq.result) os.put({ ...rq.result, ...patch }); };
+  return new Promise((res, rej) => { tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); });
+}

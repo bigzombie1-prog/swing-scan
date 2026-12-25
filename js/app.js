@@ -251,7 +251,7 @@ async function loadVideo(blob, name, opts = {}) {
     st.handBy = opts.id ? (opts.handBy || 'saved') : !st.handAuto ? 'manual' : seen ? (fr.handSeen.by || 'racket') : 'none';
     showHand();
     if (st.handBy === 'none') toast(`치는 손을 확인하지 못해 ${st.hand === 'R' ? '오른손' : '왼손'}으로 채점했습니다. 다르면 결과 위에서 바꿔 주세요`, 6000);
-    st.fr = fr; st.brightness = bright; st.handFlipped = !!seen; st.causal = !!opts.live; st.rungLock = opts.rung || null; st.fromHistory = !!opts.id;
+    st.fr = fr; st.brightness = bright; st.handFlipped = !!seen; st.causal = !!opts.live; st.rungLock = opts.rung || null; st.fromHistory = !!opts.id; st.task = opts.task || null; st.ox = null; $('oxBar').hidden = true;
     st.sessionId = opts.id || Date.now(); st.date = opts.date || Date.now();
     // 타구음 확인용 소리: 실시간은 촬영 때 적어 둔 것, 그 밖에는 영상 파일에서 풀어 읽는다
     st.snd = opts.sound !== undefined ? opts.sound : await decodeSound(blob);
@@ -262,6 +262,8 @@ async function loadVideo(blob, name, opts = {}) {
     await seekTo(vid, 0);
     ui();
     if (!opts.id && (await save())) toast('결과를 기록에 자동으로 저장했습니다');
+    // 인식이 끝났음을 알리고 O/X 확인을 부탁한다
+    if (!opts.id && st.voice && st.an && st.an.swings.length >= 3) speak(`테스트가 끝났습니다. 스윙 ${st.an.swings.length}개를 찾았고 평균 ${st.an.summary.avg}점입니다. 이제 화면에서 스윙마다 공이 들어갔는지 오 엑스를 눌러 주세요.`);
     vid.playbackRate = Number($('rateSeg').querySelector('.on')?.dataset.v || 1);
     vid.play().catch(() => {});
   } catch (e) {
@@ -356,6 +358,7 @@ async function save() {
     conf: an.quality.conf, hasVideo: st.blob.size <= MAX_SAVE, live: !!st.causal,
     checks: an.summary.per.map((p) => ({ key: p.key, short: p.short, avg: p.avg })),
     skill: an.skill ? { s: an.skill.state, n: an.skill.n } : null, // 수준 판정(기록 탭 표시용)
+    task: st.task || null, // 들어간 공 세기(직접 입력): { n: 친 개수, in: 들어간 개수 }
   };
   try {
     await store.saveSession(meta, { blob: meta.hasVideo ? st.blob : null, frames: packFrames(st.fr), brightness: st.brightness, sound: st.snd, ball: st.fr.ball ? packBall(st.fr.ball) : null, ballAsp: st.fr.ballAsp || null, level: st.fr.level || null, startAt: st.fr.startAt ?? null });
@@ -448,7 +451,7 @@ async function startLive() {
     watchFrames(st.live);
     // 화면이 꺼지면 분석도 멈추므로 촬영 중에는 화면을 켜 둔다
     if (navigator.wakeLock) navigator.wakeLock.request('screen').then((l) => { if (st.live) st.live.lock = l; else l.release(); }, () => {});
-    if (st.voice) speak('시작합니다.');
+    if (st.voice) speak('테스트를 시작합니다. 전신이 보이게 서면 준비됐어요 하고 알려 드립니다. 그다음 같은 동작을 여덟 개 이상 쳐 주세요. 다 치면 연습 끝내기를 눌러 주세요.');
     if (hasMic && st.voice) toast('소리도 녹음합니다. 이어폰에서 코치 목소리가 뭉개지면 「소리 녹음」을 끄세요.', 5000);
     st.mode = 'live'; ui();
   } catch (e) {
@@ -689,6 +692,7 @@ async function stopLive(keep) {
 // ───────── 화면 그리기 ─────────
 function loop() {
   requestAnimationFrame(loop);
+  if (st.ox && st.mode === 'review' && !vid.paused && vid.currentTime >= st.ox.end) vid.pause(); // O/X 확인: 친 뒤 2.5초까지만 보여 준다
   const cfg = STROKES[st.stroke];
   if (st.mode === 'idle') {
     drawIdle(ctx, `연습 시작을 누르거나 ${cfg.name} 영상을 불러오세요`, ['전신이 보이게 · 2~4m 거리', cfg.key === 'serve' ? '정면 또는 옆에서 · 밝은 곳' : '뒤나 비스듬한 뒤에서 · 밝은 곳', '같은 동작을 8개 이상 연속으로', '영상은 이 기기 밖으로 나가지 않습니다']);
@@ -909,7 +913,7 @@ function renderResult() {
     <div class="kpi"><small>찾은 스윙</small><b>${an.swings.length}<em>개</em></b></div>
     <div class="kpi"><small>촬영 신뢰도</small><b>${Math.round(q.conf * 100)}<em>%</em></b></div>
   </div>
-  ${skillHtml}${fixHtml}${lowHtml}
+  ${skillHtml}${taskHtml()}${fixHtml}${lowHtml}
   <details class="more" id="more"${st.more ? ' open' : ''}><summary>자세히 보기<span>스윙별 점수 · 단계 · 채점 기준 · 촬영 품질</span></summary><div class="more-body">
   ${ladderHtml}
   <div class="card"><h3>스윙별 채점</h3><p class="sub">${mixed ? `포핸드 ${an.swings.length - nBack}개 · 백핸드 ${nBack}개로 가렸습니다. 각 스윙은 자기 동작의 기준으로 채점합니다. ` : ''}줄을 누르면 그 스윙으로 이동합니다.${an.modelNotShot || an.modelServe ? ` 스윙처럼 보였지만 ${[an.modelNotShot ? `치는 동작이 아닌 움직임 ${an.modelNotShot}개` : '', an.modelServe ? `서브 ${an.modelServe}개` : ''].filter(Boolean).join('와 ')}는 채점에서 뺐습니다.` : ''}${an.swings.some((s) => s.checks.some((c) => c.hidden)) ? ' <b style="color:var(--text)">가려짐</b>은 그 순간 관절이 몸에 가려 안 보인 항목으로, 점수에서 뺐습니다.' : ''} 초록 80% 이상 · 노랑 50% 이상 · 빨강 그 아래.</p>
@@ -928,6 +932,8 @@ function renderResult() {
 }
 $('tab-result').addEventListener('toggle', (e) => { if (e.target.id === 'more') st.more = e.target.open; }, true);
 $('tab-result').addEventListener('click', (e) => {
+  const og = e.target.closest('[data-ox-go]');
+  if (og && st.an) { oxShow(og.dataset.oxGo); return; }
   if (e.target.id === 'btnHandFlip') {
     // 사용자가 직접 바로잡은 손은 '자동'을 풀고 그 손으로 굳힌다(다음 촬영에서 또 틀리지 않게)
     st.hand = st.hand === 'R' ? 'L' : 'R'; st.handAuto = false; st.handBy = 'manual';
@@ -1066,6 +1072,56 @@ function renderCmpTable() {
 }
 
 // ───────── 기록 탭 ─────────
+// 공이 들어갔나요: 스윙마다 친 뒤 장면을 다시 보여 주고 O/X를 받는다. 치는 중에는 아무것도 누르지 않아도 된다.
+// st.task = { n: 스윙 수, m: [1 들어감 | 0 나감 | null 아직], in: 들어간 수, done: 확인한 수 }
+function taskOf() {
+  const N = st.an ? st.an.swings.length : 0;
+  if (!st.task || st.task.n !== N || !Array.isArray(st.task.m)) st.task = { n: N, m: new Array(N).fill(null), in: 0, done: 0 };
+  return st.task;
+}
+function taskHtml() {
+  const an = st.an; if (!an || an.swings.length < 3) return '';
+  const N = an.swings.length, t = st.task && st.task.n === N && Array.isArray(st.task.m) ? st.task : { n: N, m: new Array(N).fill(null), in: 0, done: 0 };
+  const prev = st.sessions.filter((m) => m.stroke === st.stroke && m.task && m.task.done >= 3 && m.id !== st.sessionId && m.date < st.date).sort((a, b) => b.date - a.date)[0];
+  const pct = (k, n) => Math.round((k / n) * 100);
+  const cells = t.m.map((v, k) => `<button class="oxc ${v === 1 ? 'o' : v === 0 ? 'x' : ''}" data-ox-go="${k}" aria-label="${k + 1}회 ${v === 1 ? '들어감' : v === 0 ? '나감' : '아직'}">${v === 1 ? 'O' : v === 0 ? 'X' : k + 1}</button>`).join('');
+  let line = '', btn = '';
+  if (!t.done) {
+    line = `<p class="sub">스윙 ${N}개를 하나씩 다시 보여 드립니다. 건너편 코트에 공이 들어갔는지 보고 O나 X만 눌러 주세요. 코치는 자세보다 이 숫자를 먼저 봅니다.</p>`;
+    btn = `<button class="btn primary oxstart" data-ox-go="next">확인 시작</button>`;
+  } else {
+    line = `<p class="tkres">확인한 ${t.done}개 중 <b>${t.in}개(${pct(t.in, t.done)}%)</b>가 들어갔습니다.`;
+    if (prev) { const a = pct(prev.task.in, prev.task.done), b2 = pct(t.in, t.done), d = b2 - a; line += ` 지난번(${new Date(prev.date).toLocaleDateString('ko-KR', { month: 'numeric', day: 'numeric' })}) ${prev.task.in}/${prev.task.done}(${a}%)${d === 0 ? '과 같습니다.' : `보다 <b class="${d > 0 ? 'up' : 'dn'}">${Math.abs(d)}%p ${d > 0 ? '올랐습니다' : '내려갔습니다'}</b>.`}`; }
+    line += '</p>';
+    btn = t.done < N ? `<button class="btn primary oxstart" data-ox-go="next">이어서 확인 (${N - t.done}개 남음)</button>` : '<p class="sub" style="text-align:center;margin:8px 0 0">칸을 누르면 그 스윙을 다시 보고 고칠 수 있습니다.</p>';
+  }
+  return `<div class="card task" id="taskCard"><h3>공이 들어갔나요 <span class="badge" style="margin-left:6px">직접 확인</span></h3>${line}<div class="oxgrid">${cells}</div>${btn}</div>`;
+}
+// 확인 띠: 화면 아래에 붙어 영상과 함께 보인다
+function oxShow(k) {
+  const t = taskOf(); if (!st.an) return;
+  if (k === 'next') { k = t.m.findIndex((v) => v === null); if (k < 0) k = 0; }
+  k = Math.max(0, Math.min(t.n - 1, Number(k)));
+  const s = st.an.swings[k]; if (!s) return;
+  st.ox = { k, end: s.tI + 2.5 };
+  st.showResult = false;
+  const cvEl = document.querySelector('canvas'); if (cvEl) cvEl.scrollIntoView({ block: 'start' }); // 영상이 확인 띠 위에 다 보이게
+  vid.currentTime = Math.max(0, s.tI - 0.5); vid.play().catch(() => {});
+  const bar = $('oxBar'), v = t.m[k];
+  bar.innerHTML = `<div class="oxhd"><b>${k + 1} / ${t.n}회</b><span>공이 들어갔나요?${v === 1 ? ' (지금: 들어감)' : v === 0 ? ' (지금: 나감)' : ''}</span><button class="oxx" data-ox="close" aria-label="닫기">닫기</button></div>
+    <div class="oxbtns"><button class="btn oxb x" data-ox="0">X 나감</button><button class="btn oxb again" data-ox="again">다시 보기</button><button class="btn oxb o" data-ox="1">O 들어감</button></div>`;
+  bar.hidden = false; ui();
+}
+function oxClose() { st.ox = null; $('oxBar').hidden = true; const card = $('taskCard'); if (card) card.outerHTML = taskHtml(); }
+function oxMark(v) {
+  const t = taskOf(), k = st.ox.k;
+  t.m[k] = v; t.in = t.m.filter((x) => x === 1).length; t.done = t.m.filter((x) => x !== null).length;
+  const m = st.sessions.find((x) => x.id === st.sessionId); if (m) m.task = t;
+  store.patchMeta(st.sessionId, { task: t }).then(refreshSessions).catch(() => {});
+  const next = t.m.findIndex((x, i) => x === null && i > k), any = t.m.findIndex((x) => x === null);
+  if (next >= 0) oxShow(next); else if (any >= 0) oxShow(any);
+  else { oxClose(); vid.pause(); toast(`확인 끝: ${t.n}개 중 ${t.in}개가 들어갔습니다`, 4000); const c = $('taskCard'); if (c) c.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
+}
 function trendSvg(list) {
   const w = 520, h = 140, pts = list.slice().reverse();
   if (pts.length < 2) return '<p class="sub">같은 동작 기록이 2개 이상 쌓이면 점수 변화 그래프가 나옵니다.</p>';
@@ -1082,7 +1138,7 @@ function renderHistory() {
   const items = all.map((m) => {
     const d = new Date(m.date);
     const bars = m.scores.slice(0, 12).map((s) => `<i style="height:${Math.max(4, ((s - 35) / 65) * 28)}px"></i>`).join('');
-    return `<div class="sess" data-id="${m.id}"><div class="info"><b>${STROKES[m.stroke].name} · ${m.hand === 'R' ? '오른손' : '왼손'} · ${(LEVELS[m.level] || LEVELS.adv).name} 기준${m.id === st.sessionId ? ' <span class="badge" style="border-color:var(--gold);color:var(--gold)">지금</span>' : ''}</b><small>${d.toLocaleDateString('ko-KR')} ${d.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })} · ${esc(m.name)} · 스윙 ${m.n}개${m.skill ? ` · 수준 <span class="sklv ${m.skill.s}">${{ high: '고급 이상', low: '초보·중급', hold: '보류' }[m.skill.s]}</span>` : ''}${m.hasVideo ? '' : ' · 영상 없음'}</small></div>
+    return `<div class="sess" data-id="${m.id}"><div class="info"><b>${STROKES[m.stroke].name} · ${m.hand === 'R' ? '오른손' : '왼손'} · ${(LEVELS[m.level] || LEVELS.adv).name} 기준${m.id === st.sessionId ? ' <span class="badge" style="border-color:var(--gold);color:var(--gold)">지금</span>' : ''}</b><small>${d.toLocaleDateString('ko-KR')} ${d.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })} · ${esc(m.name)} · 스윙 ${m.n}개${m.skill ? ` · 수준 <span class="sklv ${m.skill.s}">${{ high: '고급 이상', low: '초보·중급', hold: '보류' }[m.skill.s]}</span>` : ''}${m.task && m.task.done ? ` · 들어감 ${m.task.in}/${m.task.done}` : ''}${m.hasVideo ? '' : ' · 영상 없음'}</small></div>
       <div class="spark">${bars}</div><div class="sc">${m.avg}</div>
       <button class="btn small" data-act="open" ${m.hasVideo ? '' : 'disabled'}>불러오기</button><button class="btn small" data-act="del">삭제</button></div>`;
   }).join('');
@@ -1102,7 +1158,7 @@ $('tab-history').addEventListener('click', async (e) => {
   st.stroke = meta.stroke; st.hand = meta.hand;
   setSeg($('strokeSeg'), st.stroke); showHand();
   setTab('result');
-  await loadVideo(data.blob, meta.name, { ball: data.ball || undefined, ballAsp: data.ballAsp, frames: unpackFrames(data.frames), level: data.level || undefined, startAt: data.startAt ?? undefined, sound: data.sound, id: meta.id, date: meta.date, handBy: meta.handBy, brightness: data.brightness, live: !!meta.live, rung: meta.live && meta.auto && LEVELS[meta.level] ? meta.level : null });
+  await loadVideo(data.blob, meta.name, { ball: data.ball || undefined, ballAsp: data.ballAsp, frames: unpackFrames(data.frames), level: data.level || undefined, startAt: data.startAt ?? undefined, sound: data.sound, id: meta.id, date: meta.date, handBy: meta.handBy, task: meta.task, brightness: data.brightness, live: !!meta.live, rung: meta.live && meta.auto && LEVELS[meta.level] ? meta.level : null });
   renderHistory();
 });
 
@@ -1313,6 +1369,10 @@ $('file').addEventListener('change', (e) => {
   const f = e.target.files[0];
   e.target.value = '';
   if (f) loadVideo(f, f.name);
+});
+$('oxBar').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-ox]'); if (!b || !st.ox) return;
+  if (b.dataset.ox === 'close') { oxClose(); vid.pause(); } else if (b.dataset.ox === 'again') oxShow(st.ox.k); else oxMark(Number(b.dataset.ox));
 });
 $('btnCam').addEventListener('click', () => (st.mode === 'live' ? stopLive(true) : startLive()));
 $('btnAgain').addEventListener('click', () => { window.scrollTo({ top: 0 }); startLive(); });
