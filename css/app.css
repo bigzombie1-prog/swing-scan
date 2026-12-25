@@ -186,3 +186,8 @@ details.th summary { cursor: pointer; font-size: 13px; font-weight: 700; color: 
 .skends { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-top: 6px; }
 .skwhy { margin: 10px 0 0; padding-left: 18px; color: var(--muted); font-size: 13px; line-height: 1.6; }
 .skwhy li + li { margin-top: 4px; }
+
+.sklv { font-weight: 700; white-space: nowrap; }
+.sklv.high { color: var(--good); }
+.sklv.low { color: var(--gold); }
+.sklv.hold { color: var(--muted); }

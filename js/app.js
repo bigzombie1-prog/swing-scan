@@ -355,6 +355,7 @@ async function save() {
     avg: an.summary.avg, best: an.summary.best, scores: an.summary.scores, n: an.swings.length,
     conf: an.quality.conf, hasVideo: st.blob.size <= MAX_SAVE, live: !!st.causal,
     checks: an.summary.per.map((p) => ({ key: p.key, short: p.short, avg: p.avg })),
+    skill: an.skill ? { s: an.skill.state, n: an.skill.n } : null, // 수준 판정(기록 탭 표시용)
   };
   try {
     await store.saveSession(meta, { blob: meta.hasVideo ? st.blob : null, frames: packFrames(st.fr), brightness: st.brightness, sound: st.snd, ball: st.fr.ball ? packBall(st.fr.ball) : null, ballAsp: st.fr.ballAsp || null, level: st.fr.level || null, startAt: st.fr.startAt ?? null });
@@ -1081,7 +1082,7 @@ function renderHistory() {
   const items = all.map((m) => {
     const d = new Date(m.date);
     const bars = m.scores.slice(0, 12).map((s) => `<i style="height:${Math.max(4, ((s - 35) / 65) * 28)}px"></i>`).join('');
-    return `<div class="sess" data-id="${m.id}"><div class="info"><b>${STROKES[m.stroke].name} · ${m.hand === 'R' ? '오른손' : '왼손'} · ${(LEVELS[m.level] || LEVELS.adv).name} 기준${m.id === st.sessionId ? ' <span class="badge" style="border-color:var(--gold);color:var(--gold)">지금</span>' : ''}</b><small>${d.toLocaleDateString('ko-KR')} ${d.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })} · ${esc(m.name)} · 스윙 ${m.n}개${m.hasVideo ? '' : ' · 영상 없음'}</small></div>
+    return `<div class="sess" data-id="${m.id}"><div class="info"><b>${STROKES[m.stroke].name} · ${m.hand === 'R' ? '오른손' : '왼손'} · ${(LEVELS[m.level] || LEVELS.adv).name} 기준${m.id === st.sessionId ? ' <span class="badge" style="border-color:var(--gold);color:var(--gold)">지금</span>' : ''}</b><small>${d.toLocaleDateString('ko-KR')} ${d.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })} · ${esc(m.name)} · 스윙 ${m.n}개${m.skill ? ` · 수준 <span class="sklv ${m.skill.s}">${{ high: '고급 이상', low: '초보·중급', hold: '보류' }[m.skill.s]}</span>` : ''}${m.hasVideo ? '' : ' · 영상 없음'}</small></div>
       <div class="spark">${bars}</div><div class="sc">${m.avg}</div>
       <button class="btn small" data-act="open" ${m.hasVideo ? '' : 'disabled'}>불러오기</button><button class="btn small" data-act="del">삭제</button></div>`;
   }).join('');
@@ -1358,7 +1359,7 @@ refreshSessions();
     const get = (f) => fetch(new URL(`../models/${f}`, import.meta.url)).then((r) => { if (!r.ok) throw new Error(f); return r.json(); });
     const [shot, serve, level] = await Promise.all([get('shot.json'), get('serve.json'), get('level.json')]);
     setShotModels({ shot, serve }); setLevelModel(level);
-    if (st.fr && st.mode === 'review') reanalyze(false);
+    if (st.fr && st.mode === 'review') reanalyze(!st.fromHistory); // 방금 분석한 영상이면 수준 판정을 기록에도 남긴다
   } catch (e) { console.warn('학습 모델을 불러오지 못했습니다', e); }
 })();
 requestAnimationFrame(loop);

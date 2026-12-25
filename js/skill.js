@@ -76,7 +76,8 @@ export function judgeLevel(fr, an, ctx = {}) {
   const use = Math.min(n, an.swings.length), why = [];
   if (use < MIN_SWINGS) why.push({ key: 'few', text: use ? `스윙이 ${use}개뿐입니다. ${MIN_SWINGS}개 이상 이어서 찍으면 판정합니다.` : '판정에 쓸 수 있는 스윙이 없습니다. 전신이 보이게 찍어 주세요.' });
   if (ctx.handBy === 'none') why.push({ key: 'hand', text: '치는 손을 확인하지 못했습니다. 손이 반대면 판정이 흔들리므로, 위에서 손을 정해 주시면 다시 판정합니다.' });
-  if (an.quality && an.quality.view === '정면') why.push({ key: 'view', text: '정면에서 찍은 영상입니다. 정면 영상은 시험에서 판정이 잘 맞지 않았습니다. 뒤나 비스듬한 뒤에서 찍어 주세요.' });
+  // 앱이 '비스듬한 앞'이라 본 영상도 보류: 눈으로 정면인 13편 중 3편을 앱이 비스듬한 앞으로 봄(l21_view, 2026-12-25)
+  if (an.quality && (an.quality.view === '정면' || an.quality.view === '비스듬한 앞')) why.push({ key: 'view', text: '앞쪽에서 찍은 영상입니다. 앞에서 찍은 영상은 시험에서 판정이 잘 맞지 않았습니다. 뒤나 비스듬한 뒤에서 찍어 주세요.' });
   if (an.slowMo) why.push({ key: 'slow', text: '느린 화면(슬로 모션)이나 시범 동작으로 보입니다. 제 속도로 친 영상만 판정합니다.' });
   if (n >= MIN_SWINGS && Math.abs(value - 0.5) < BAND) why.push({ key: 'near', text: '두 수준의 경계에 가깝습니다. 이 구간은 틀릴 때가 많아 판정을 내지 않습니다.' });
   return { state: why.length ? 'hold' : value >= 0.5 ? 'high' : 'low', n, value, why };
