@@ -16,7 +16,8 @@ export const LADDER = ['intro', 'nov', 'mid', 'adv', 'coach', 'pro'];
 export const PASS = 90;
 // 서브에는 꼬임 항목이 없어 점수가 그대로다. 통과선만 90점으로 올리면 낮게 나오는 영상이 10 → 18편으로 늘어(검증 59편) 서브는 85점을 그대로 둔다.
 // 근거: research/validate/twist_pass2.mjs
-export const PASS_SERVE = 85;
+// 2026-12-26: 서브 기준표를 좁게 다시 잡으면서 통과선도 75점으로 맞췄다(85점이면 낮게 나오는 영상이 29 → 41%). 근거: research/level/l56_serve_std2.mjs
+export const PASS_SERVE = 75;
 export const passOf = (stroke) => (stroke === 'serve' ? PASS_SERVE : PASS);
 // 만점 선을 잡은 방법 (2026-12-20 검증에서 다시 잡음)
 //  규칙을 만들 때 쓰지 않은 새 공개 영상 117편(초급·중급·상급·선수)을 주로 뒤에서 찍은 것으로 모아 같은 계산으로 쟀다.
@@ -43,13 +44,17 @@ export const STANDARDS = {
     coach: { turn: [40, 105], twist: [-5, 1.5], elbow: [100, 175], speed: [0.35, 0.69], power: [2.1, 3.8] },
     pro: { turn: [40, 120], twist: [-4, 2], elbow: [100, 175], speed: [0.35, 0.73], power: [2.2, 4.0] },
   },
+  // 서브 기준 다시 잡음(2026-12-26): 서브 한 번을 세 번으로 세던 것을 고친 뒤 공개 서브 영상 230편(서브 1,951개)으로 다시 쟀다.
+  //  만점 선 = 그 수준 영상들 가운데 값의 쉬운 쪽 60% 지점(입문 = 초보의 35% 지점, 코치 = 상급과 선수의 중간), 0점 선 = 만점 선에서 영상 간 표준편차만큼 아래.
+  //  예전 표는 0점 선이 너무 멀어 거의 모두 높은 점수를 받았다(알맞은 단계 27%, 높게 나옴 60%). 새 표는 안 본 절반에서 알맞은 단계 40%, 수준과의 상관 0.35 → 0.48.
+  //  어깨 기울기·무릎·스윙 힘만 다시 잡았고 팔 뻗기·속도 꾸준함은 그대로. 근거: research/level/l54~l57
   serve: {
-    intro: { tilt: [0, 20], knee: [176, 137], elbow: [105, 125], speed: [0.35, 0.74], power: [2.1, 3.9] },
-    nov: { tilt: [2, 22], knee: [174, 127], elbow: [110, 130], speed: [0.35, 0.80], power: [2.2, 4.1] },
-    mid: { tilt: [4, 26], knee: [172, 118], elbow: [115, 135], speed: [0.35, 0.83], power: [2.4, 4.3] },
-    adv: { tilt: [5, 31], knee: [170, 102], elbow: [120, 140], speed: [0.35, 0.84], power: [2.8, 5.0] },
-    coach: { tilt: [5, 32], knee: [170, 100], elbow: [120, 145], speed: [0.35, 0.85], power: [2.8, 5.1] },
-    pro: { tilt: [5, 33], knee: [170, 98], elbow: [120, 150], speed: [0.35, 0.86], power: [2.9, 5.2] },
+    intro: { tilt: [8, 20], knee: [146, 130], elbow: [105, 125], speed: [0.35, 0.74], power: [3.4, 4.1] },
+    nov: { tilt: [12, 24], knee: [139, 123], elbow: [110, 130], speed: [0.35, 0.80], power: [3.9, 4.6] },
+    mid: { tilt: [16, 28], knee: [130, 114], elbow: [115, 135], speed: [0.35, 0.83], power: [4.2, 4.9] },
+    adv: { tilt: [19, 30], knee: [117, 101], elbow: [120, 140], speed: [0.35, 0.84], power: [4.4, 5.1] },
+    coach: { tilt: [20, 31], knee: [117, 101], elbow: [120, 145], speed: [0.35, 0.85], power: [4.6, 5.3] },
+    pro: { tilt: [21, 32], knee: [117, 101], elbow: [120, 150], speed: [0.35, 0.86], power: [4.7, 5.4] },
   },
 };
 // 칸마다 근거가 얼마나 단단한지. kind: measured(직접 잰 값) · partial(일부만 잰 값) · estimated(추정)
@@ -72,12 +77,12 @@ export const BASIS = {
     intro: { kind: 'partial', n: 68, text: '초급자 영상 14편 가운데 아래쪽 수준으로 잡은 값' },
   },
   serve: {
-    pro: { kind: 'measured', n: 105, text: '선수 영상 13편의 서브 105개를 잰 값' },
+    pro: { kind: 'measured', n: 250, text: '선수 영상 29편의 서브 250개를 잰 값' },
     coach: { kind: 'estimated', n: 0, text: '상급자 선과 선수 선의 중간으로 잡은 추정값' },
-    adv: { kind: 'measured', n: 112, text: '상급자(NTRP 4.5 안팎) 영상 12편의 서브 112개를 잰 값' },
-    mid: { kind: 'measured', n: 129, text: '중급자(NTRP 3.5 안팎) 영상 16편의 서브 129개를 잰 값' },
-    nov: { kind: 'measured', n: 127, text: '초급자 영상 18편의 서브 127개를 잰 값' },
-    intro: { kind: 'partial', n: 127, text: '초급자 영상 18편 가운데 아래쪽 수준으로 잡은 값' },
+    adv: { kind: 'measured', n: 635, text: '상급자(NTRP 4.5 안팎) 영상 73편의 서브 635개를 잰 값' },
+    mid: { kind: 'measured', n: 631, text: '중급자(NTRP 3.5 안팎) 영상 75편의 서브 631개를 잰 값' },
+    nov: { kind: 'measured', n: 435, text: '초급자 영상 53편의 서브 435개를 잰 값' },
+    intro: { kind: 'partial', n: 435, text: '초급자 영상 53편 가운데 아래쪽 수준으로 잡은 값' },
   },
 };
 export const BASIS_NAME = { measured: '측정', partial: '일부 측정', estimated: '추정' };
