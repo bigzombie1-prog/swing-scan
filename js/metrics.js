@@ -270,6 +270,9 @@ function classifyGround(fr, S, iI) {
   return { stroke: vote >= 0 ? 'forehand' : 'backhand', vote, cues: [v1, v2, v3], sure: Math.abs(vote) >= 1 };
 }
 
+const REL_K = 0.45; // 둘레 12초 안 최고 속도(상위 0.5%)의 이 비율보다 느리면 스윙 후보에서 뺀다. 0.55였을 때는 포핸드보다 느리게 치는 백핸드가 문턱에 걸려 들락날락했다
+const UNCOIL_MIN = 30; // 임팩트 앞뒤 0.3초 사이에 어깨가 이만큼(°)은 앞으로 돌아와야 스윙으로 센다
+const SWING_NEAR = 0.4, SWING_GAP = 1.0; // 스윙 후보를 잡는 간격(초)과, 스윙으로 세는 것들 사이의 최소 간격(초)
 const MOVE_MIN_SPEED = 2.0, MOVE_MIN_ARC = 0.6; // 스윙으로 세는 최소 손목 속도(m/s)와 이동 길이(m). 근거는 analyze 안 주석
 function findPeaks(v, t, minH, minGap, tailGuard) {
   const n = v.length, cand = [];
@@ -321,6 +324,8 @@ function measureSwing(fr, S, cfg, iI) {
     s.elbowImpact = S.elbow[iI];
   }
   s.iT = iT; s.tTake = t[iT];
+  // 임팩트를 지나며 몸이 풀리는가: 0.3초 전보다 0.3초 뒤에 어깨가 얼마나 앞으로 돌아와 있나(+가 풀림). 라켓을 뒤로 빼는 중이면 음수다.
+  if (cfg.key !== 'serve') { const ia = Math.max(0, indexAt(t, tI - 0.3)), ib = Math.min(S.n - 1, indexAt(t, tI + 0.3)); s.uncoil = S.turnS[ia] - S.turnS[ib]; }
   // 항목별로 그 순간 관절이 보였는가 (0~1, 구간 중앙값). 0.5 미만이면 그 항목은 채점하지 않는다.
   const visOf = (arr, ta, tb) => { const [v0, v1] = range(t, ta, tb); const v = []; for (let i = v0; i <= v1; i++) if (Number.isFinite(arr[i])) v.push(arr[i]); return v.length ? percentile(v, 0.5) : 0; };
   s.vis = cfg.key === 'serve'
@@ -525,13 +530,17 @@ export function analyze(fr, opts = {}) {
   const out = { cfg, hand, S, level, std, swings: [], summary: null, quality: null };
   if (S.n < 8) { out.quality = quality(fr, S, opts); return out; }
 
-  // 스윙 후보는 낮은 선으로 넉넉히 잡은 뒤, 각 후보를 앞뒤 12초 안에서 가장 빠른 움직임의 55%와 견준다.
+  // 스윙 후보는 낮은 선으로 넉넉히 잡은 뒤, 각 후보를 앞뒤 12초 안에서 가장 빠른 움직임의 45%와 견준다.
   // 영상 전체에서 가장 빠른 스윙과 견주면, 긴 연습에서 나중에 세게 치기 시작할 때 앞쪽의 가벼운 스윙이 통째로 빠진다.
   const top = percentile(S.speed, 0.995);
-  const cand = findPeaks(S.speed, S.t, Math.max(1.3, top * 0.3), 1.0, opts.live ? 0.7 : 0.15);
+  // 후보는 0.4초 간격으로 넉넉히 잡고, 1초 안에 겹치는 것은 아래의 검사를 모두 통과한 것들 가운데서 가장 빠른 하나만 남긴다.
+  // 예전에는 여기서 바로 1초 안의 가장 빠른 봉우리만 남겼는데, 느린 스윙은 라켓을 뒤로 빼는 움직임이 앞으로 치는 움직임보다 조금 빠르게 재질 때가 있어
+  // 뒤로 빼는 쪽이 후보가 되었다가 '몸통 회전 없음'으로 버려지고 진짜 스윙은 통째로 빠졌다(같은 영상을 조건만 바꿔 다시 재면 세는 수가 13~22개로 달라짐).
+  const cand = findPeaks(S.speed, S.t, Math.max(1.3, top * 0.3), opts.near ?? SWING_NEAR, opts.live ? 0.7 : 0.15);
+  const relK = opts.relK ?? REL_K;
   const peaks = cand.filter((i) => {
     const [w0, w1] = range(S.t, S.t[i] - 12, S.t[i] + 12);
-    return S.speed[i] >= Math.max(1.3, percentile(S.speed.subarray ? S.speed.subarray(w0, w1 + 1) : S.speed.slice(w0, w1 + 1), 0.995) * 0.55);
+    return S.speed[i] >= Math.max(1.3, percentile(S.speed.subarray ? S.speed.subarray(w0, w1 + 1) : S.speed.slice(w0, w1 + 1), 0.995) * relK);
   });
   // 영상이 편집으로 이어 붙은 자리에서는 사람 위치가 한 장면 만에 크게 튀어 가짜 속도 최고점이 생긴다. 그런 최고점은 스윙으로 세지 않는다.
   const cuts = [];
@@ -587,6 +596,10 @@ export function analyze(fr, opts = {}) {
   });
   // 그라운드 스트로크는 몸통 회전이 거의 없는 손짓을 스윙으로 세지 않는다
   if (cfg.key !== 'serve') swings = swings.filter((s) => s.take > 12);
+  // 몸이 풀리지 않는 봉우리는 스윙이 아니다(라켓을 뒤로 빼는 움직임, 서서 팔만 움직인 것). 내 폰 영상을 여섯 조건으로 다시 잰 자료에서
+  // 진짜 스윙은 모두 47° 넘게 풀렸고(대부분 80~140°), 뒤로 빼는 움직임은 −50~−100°, 제자리 움직임은 ±15° 안이었다.
+  if (cfg.key !== 'serve' && opts.uncoil !== false) swings = swings.filter((s) => !(s.uncoil < UNCOIL_MIN));
+  { const keep = []; for (const s of [...swings].sort((a, b) => b.peakSpeed - a.peakSpeed)) if (keep.every((k) => Math.abs(k.tI - s.tI) >= SWING_GAP)) keep.push(s); swings = swings.filter((s) => keep.includes(s)); }
   // 섞어 치는 영상(자동)에서는 학습 모델로 한 번 더 가른다: 샷이 아닌 움직임(걷기·공 줍기·빈 동작)과 서브는 그라운드 채점에서 뺀다.
   // 불러온 영상과 촬영을 끝낸 뒤의 분석에만 쓴다(촬영 중에는 스윙 뒤 0.3초가 아직 없어 판정이 바뀔 수 있다).
   // 화면 비율을 모르거나 모델을 안 불러 둔 경우(검증 도구 등)는 아무것도 하지 않는다.

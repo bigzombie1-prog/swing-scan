@@ -69,6 +69,7 @@ export function stopSensor() {
   listening = false; ori = null;
 }
 // 지금 아래 방향. 센서 값이 없거나(컴퓨터 웹캠) 말이 안 되면 null.
+export const sensorAlive = () => !!ori && performance.now() - ori.at <= 1500;
 export function sensorGravity(front) {
   if (!ori || performance.now() - ori.at > 1500) return null;
   const angle = (typeof screen !== 'undefined' && screen.orientation ? screen.orientation.angle : (typeof window !== 'undefined' && window.orientation) || 0) || 0;

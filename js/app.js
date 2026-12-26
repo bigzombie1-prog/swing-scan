@@ -14,7 +14,7 @@ import { ballSize, newBallFinder, bodyCaps, findBall, packBall, unpackBall, buil
 import { initRacket, racketBoxes, racketSnap, racketFind, racketReady, voteFrom, handStep, newHandState, moveVotes, moveHand } from './hand.js';
 import { setShotModels } from './shotmodel.js';
 import { setLevelModel, judgeLevel, TRIAL, MIN_SWINGS, BAND } from './skill.js';
-import { applyLevel, levelMatrix, levelWorld, tiltOf, gravityOf, rollOnly, estimateTilt, grayOf, startSensor, stopSensor, sensorGravity, smoothGravity } from './level.js';
+import { applyLevel, levelMatrix, levelWorld, tiltOf, gravityOf, rollOnly, estimateTilt, grayOf, startSensor, stopSensor, sensorGravity, sensorAlive, smoothGravity } from './level.js';
 
 const $ = (id) => document.getElementById(id);
 const cv = $('cv'), ctx = cv.getContext('2d');
@@ -398,6 +398,8 @@ async function startLevel(front, hasSensor) {
     for (let k = 0; k < 8 && !sensorGravity(front); k++) await sleep(80);
     const g = sensorGravity(front);
     if (g) return { src: 'sensor', g, sum: [0, 0, 0], n: 0 };
+    // 센서는 있는데 폰을 눕혀 들고 있어 아직 아래 방향을 못 쓰는 경우: 세우면 그때부터 센서로 잰다
+    if (sensorAlive()) return { src: 'sensor', g: null, sum: [0, 0, 0], n: 0 };
   }
   const frames = [];
   for (let k = 0; k < 5; k++) { try { frames.push(grayOf(cam, cam.videoWidth, cam.videoHeight)); } catch (e) { /* 아직 장면 없음 */ } await sleep(120); }
@@ -587,6 +589,31 @@ function liveBall(L, s, snd) {
   if (snd) { const d = L.dts.slice().sort((a, b) => a - b); fuseSound(ev, snd, d.length >= 3 ? d[d.length >> 1] : 0); }
   return ev[0];
 }
+// 카메라 수평 맞추기: 촬영을 시작하고 전신이 잡히기 전(폰을 세우는 동안)에만 보여 준다. 기울기 센서가 있을 때만.
+// 옆 기울기 2° 안이면 맞은 것으로 본다. 옆으로 5~10° 기울면 어깨 기울기 값이 2~4° 틀어진다(research/tools/tilt_exp.mjs).
+// 앞뒤로 숙인 각도는 값에 거의 영향이 없어(같은 시험) 많이 숙였을 때(25° 넘게)만 알린다.
+const LEVEL_OK = 2, PITCH_WARN = 25;
+function levelGuide(L, t) {
+  const el = $('lvlGuide'), lv = L.lvl, on = L.body.at === null && lv.src === 'sensor';
+  if (el.hidden === on) el.hidden = !on;
+  const G = (L.lvlUi ??= { okAt: null, badAt: null, said: null, reset: false });
+  // 자리를 잡은 뒤의 기울기만 기록에 남긴다(폰을 세우느라 움직인 동안의 값은 버린다)
+  if (!on) { if (!G.reset && lv.src === 'sensor') { G.reset = true; lv.sum = [0, 0, 0]; lv.n = 0; } return; }
+  const up = !!lv.g && !!sensorGravity(L.front);
+  el.classList.toggle('flat', !up);
+  if (!up) { el.classList.remove('ok'); $('lvlText').textContent = '폰을 세워 주세요'; $('lvlSub').textContent = '세워 두면 수평이 맞는지 알려 드려요'; G.okAt = G.badAt = null; return; }
+  const tl = tiltOf(lv.g), a = Math.abs(tl.roll), ok = a <= LEVEL_OK;
+  el.classList.toggle('ok', ok);
+  // 선은 실제 가로줄(지평선)을 따라간다: 폰을 돌려 점선과 겹치면 수평이다
+  $('lvlLine').style.transform = `rotate(${(Math.max(-30, Math.min(30, tl.roll)) * (L.mirror ? 1 : -1)).toFixed(1)}deg)`;
+  $('lvlText').textContent = ok ? '수평이 맞았어요' : `옆으로 ${Math.round(a)}° 기울었어요`;
+  const p = Math.abs(tl.pitch) > PITCH_WARN ? `카메라가 많이 ${tl.pitch > 0 ? '숙여져' : '젖혀져'} 있어요(${Math.round(Math.abs(tl.pitch))}°). 조금 세워 주세요.` : '';
+  $('lvlSub').textContent = ok ? p || '이대로 두고 자리로 가세요' : '주황 선이 점선과 겹치게 폰을 돌려 주세요';
+  if (ok) { G.badAt = null; G.okAt ??= t; } else { G.okAt = null; G.badAt ??= t; }
+  if (!st.voice) return;
+  if (ok && G.said !== 'ok' && t - G.okAt > 1.2) { G.said = 'ok'; speak('수평이 맞았어요.'); }
+  else if (!ok && G.said === null && t - G.badAt > 4) { G.said = 'bad'; speak('카메라가 옆으로 기울었어요. 화면의 선을 보고 맞춰 주세요.'); }
+}
 function liveTick() {
   const L = st.live, now = performance.now(), t = (now - L.t0) / 1000;
   // 장면 시각을 알려 주는 기능이 있으면 그것으로 새 장면인지 가리고, 없거나 1초 넘게 소식이 없으면 예전 방식으로 돌아간다
@@ -614,6 +641,7 @@ function liveTick() {
     sayNewSwing(L, t);
     liveHandCheck(L, t);
   }
+  levelGuide(L, t);
   drawScan(ctx, { an: L.an, fr: L.fr, time: t, source: cam, srcW: cam.videoWidth, srcH: cam.videoHeight, mirror: L.mirror, live: true, waitBody: L.body.at === null, target: st.target, skeleton: st.skeleton });
   const sw = L.an.swings;
   // 사용자가 끝낼 때까지 계속 찍는다. 다만 기기 메모리를 지키려고 30분이 되면 저장하고 멈춘다.
@@ -663,6 +691,7 @@ async function stopLive(keep) {
   const L = st.live;
   if (!L) return;
   st.live = null;
+  $('lvlGuide').hidden = true;
   st.mode = 'analyzing'; st.busyLabel = '촬영 정리 중'; st.progress = 1; ui();
   const stopped = once(L.rec, 'stop');
   try { L.rec.stop(); await Promise.race([stopped, sleep(3000)]); } catch (e) { /* 이미 멈춤 */ }
