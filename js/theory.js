@@ -119,6 +119,9 @@ export const THEORY = {
     finishCut: { fit: 'strong', refs: ['G15'], why: '팔로스루는 임팩트 순간 라켓이 가장 빠르게 해 주고 팔이 천천히 멈추게 해 줍니다.' },
     uneven: { fit: 'partial', refs: ['R13'], why: '숙련자는 임팩트 근처 동작이 스윙마다 거의 같습니다.', caveat: '같은 공을 같은 세기로 치는 연습일 때만 의미가 있습니다.' },
     flatShoulder: { fit: 'strong', refs: ['K11'], why: '강한 서브는 치는 쪽 어깨가 낮고 토스 쪽 어깨가 높은 기울기에서 위로 올려 치는 힘을 얻습니다.' },
+    // K11 전문 확인(2026-12-26): "Premature dropping of the tossing arm, coupled with early hip and trunk forward rotation, can lead to ... arm lag", 임팩트 때 팔 벌림 101°·팔꿈치 굽힘 20°, "shoulder-over-shoulder rotation ... allows for greater racket height"
+    tossArm: { fit: 'partial', refs: ['K11'], why: '토스한 팔을 일찍 내리고 골반과 몸통이 먼저 돌면 치는 팔이 뒤에 처지고(팔 처짐), 어깨 뒤쪽이 끼이거나 앞쪽 구조에 부담이 갈 수 있습니다.', caveat: '문헌은 "일찍 내리면 안 좋다"는 방향만 말합니다. 높이 수치는 우리가 잰 영상 값이고, 공이 아니라 손의 높이라 토스 높이 자체와는 다릅니다.' },
+    lowContact: { fit: 'partial', refs: ['K11'], why: '숙련된 서버는 임팩트 때 팔을 어깨에서 약 100° 벌리고 팔꿈치는 약 20°만 굽은, 거의 뻗은 높은 곳에서 맞힙니다. 어깨 위로 어깨가 넘어가는 회전이 라켓을 더 높은 곳까지 올려 줍니다.', caveat: '문헌에 손목 높이 수치는 없습니다. 판정선은 우리가 잰 영상 값이고, 느린 화면(초당 24~30장)에서는 가장 높은 순간을 놓쳐 낮게 잴 수 있습니다.' },
   },
   // 음성으로 하는 그 밖의 말. data = 우리가 잰 자료에서 나온 말(문헌에 수치 근거는 없음)이라는 뜻.
   voice: {

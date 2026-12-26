@@ -294,6 +294,18 @@ function dist(w, a, b) {
   return Math.hypot(w[a * 3] - w[b * 3], w[a * 3 + 1] - w[b * 3 + 1], w[a * 3 + 2] - w[b * 3 + 2]);
 }
 
+// 서브의 토스·타점 값(조언용, 채점에는 넣지 않는다). 높이는 화면에서 잰 몸통 길이(어깨선~골반선)의 몇 배인지로 잰다.
+//  tossH: 임팩트 1.6~0.15초 전에 토스한 손이 어깨선 위로 가장 높이 올라간 높이 · tossHold: 임팩트 0.3초 전에도 그 손이 어깨선 위에 남아 있는 높이
+//  overHead: 임팩트 때 치는 손목이 머리(코)보다 얼마나 위에 있나. 근거: research/level/l51~l53
+function serveExtra(fr, tI, dW) {
+  const t = fr.t, n = t.length, to = dW === 16 ? 15 : 16, y = (a, k) => a[k * 4 + 1], shY = (a) => (y(a, 11) + y(a, 12)) / 2;
+  const rng = (a, b) => { const o = []; for (let i = Math.max(0, indexAt(t, a)); i < n && t[i] <= b; i++) if (t[i] >= a && fr.lm[i]) o.push(i); return o; };
+  const T = percentile(rng(tI - 2, tI + 0.3).map((i) => (y(fr.lm[i], 23) + y(fr.lm[i], 24)) / 2 - shY(fr.lm[i])), 0.75);
+  if (!(T > 0.01)) return { tossH: NaN, tossHold: NaN, overHead: NaN };
+  const mx = (I, f) => (I.length ? Math.max(...I.map(f)) : NaN), hold = rng(tI - 0.36, tI - 0.24).map((i) => (shY(fr.lm[i]) - y(fr.lm[i], to)) / T);
+  return { tossH: mx(rng(tI - 1.6, tI - 0.15), (i) => (shY(fr.lm[i]) - y(fr.lm[i], to)) / T), tossHold: hold.length ? percentile(hold, 0.5) : NaN, overHead: mx(rng(tI - 0.08, tI + 0.08), (i) => (y(fr.lm[i], 0) - y(fr.lm[i], dW)) / T) };
+}
+
 function measureSwing(fr, S, cfg, iI) {
   const { t } = S, tI = t[iI], { dS, nS, dW, nH } = S.ids;
   const s = { iI, tI, peakSpeed: S.speed[iI] };
@@ -319,6 +331,7 @@ function measureSwing(fr, S, cfg, iI) {
     const ie = argBest(S.elbow, e0, e1);
     s.elbowImpact = ie >= 0 ? S.elbow[ie] : NaN;
     s.contactH = S.wristH[iI];
+    Object.assign(s, serveExtra(fr, tI, dW));
   } else {
     iT = argBest(S.turnS, a0, a1);
     if (iT < 0) iT = a0;

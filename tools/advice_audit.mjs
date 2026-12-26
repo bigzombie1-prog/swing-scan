@@ -39,7 +39,7 @@ for (const sk of ['forehand', 'backhand', 'serve', 'auto']) {
     }
   }
 }
-const sw = [{ take: 50, finish: 0, tiltMax: 3, peakSpeed: 3 }, { take: 60, finish: 0, tiltMax: 4, peakSpeed: 5 }, { take: 55, finish: 0, tiltMax: 2, peakSpeed: 2 }];
+const sw = [{ take: 50, finish: 0, tiltMax: 3, peakSpeed: 3, tossH: 0.7, tossHold: 0.3, overHead: 0.2 }, { take: 60, finish: 0, tiltMax: 4, peakSpeed: 5, tossH: 0.9, tossHold: 0.3, overHead: 0.2 }, { take: 55, finish: 0, tiltMax: 2, peakSpeed: 2, tossH: 0.9, tossHold: 0.3, overHead: 0.2 }];
 for (const sk of ['forehand', 'serve']) for (const m of findMistakes(sk, sw, 0.4)) {
   okTheory(THEORY.mistakes[m.key], `흔한 실수 · ${m.title}`);
   texts.push([m.title + ' why', m.why], [m.title + ' tip', m.tip]); m.drills.forEach((d) => texts.push([m.title + ' 훈련', d]));
