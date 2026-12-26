@@ -273,6 +273,8 @@ function classifyGround(fr, S, iI) {
 const REL_K = 0.45; // 둘레 12초 안 최고 속도(상위 0.5%)의 이 비율보다 느리면 스윙 후보에서 뺀다. 0.55였을 때는 포핸드보다 느리게 치는 백핸드가 문턱에 걸려 들락날락했다
 const UNCOIL_MIN = 30; // 임팩트 앞뒤 0.3초 사이에 어깨가 이만큼(°)은 앞으로 돌아와야 스윙으로 센다
 const SWING_NEAR = 0.4, SWING_GAP = 1.0; // 스윙 후보를 잡는 간격(초)과, 스윙으로 세는 것들 사이의 최소 간격(초)
+const GROW_MAX = 0.7, GROW_DT = 0.8; // 스윙 앞뒤 0.8초 사이에 화면 속 몸통 길이가 이 비율(자연로그, 0.7 ≈ 2배) 넘게 달라지면 카메라로 걸어오거나 멀어지는 중이다
+const END_GUARD = 2.5; // 앱으로 찍은 기록은 끝내기를 누르러 걸어오는 마지막 몇 초를 스윙으로 세지 않는다
 const MOVE_MIN_SPEED = 2.0, MOVE_MIN_ARC = 0.6; // 스윙으로 세는 최소 손목 속도(m/s)와 이동 길이(m). 근거는 analyze 안 주석
 function findPeaks(v, t, minH, minGap, tailGuard) {
   const n = v.length, cand = [];
@@ -599,6 +601,16 @@ export function analyze(fr, opts = {}) {
   // 몸이 풀리지 않는 봉우리는 스윙이 아니다(라켓을 뒤로 빼는 움직임, 서서 팔만 움직인 것). 내 폰 영상을 여섯 조건으로 다시 잰 자료에서
   // 진짜 스윙은 모두 47° 넘게 풀렸고(대부분 80~140°), 뒤로 빼는 움직임은 −50~−100°, 제자리 움직임은 ±15° 안이었다.
   if (cfg.key !== 'serve' && opts.uncoil !== false) swings = swings.filter((s) => !(s.uncoil < UNCOIL_MIN));
+  // 카메라 쪽으로 걸어오거나 멀어지는 동안의 팔 움직임은 스윙이 아니다. 화면 속 몸통 길이(어깨 가운데~골반 가운데)가 스윙 앞뒤 0.8초 사이에 2배 넘게 달라지면 뺀다.
+  // 내 폰 영상을 여섯 조건으로 다시 잰 자료에서 진짜 스윙은 모두 0.15 아래였고, 걸어오며 생긴 가짜는 0.93·1.09였다. 공개 영상 134편의 스윙 3,065개 중 0.7을 넘는 것은 2.2%.
+  if (opts.grow !== false) {
+    const torsoAt = (tt) => { let best = null, bd = 0.25; for (let i = Math.max(0, indexAt(fr.t, tt - 0.25)); i < fr.t.length && fr.t[i] <= tt + 0.25; i++) { const d = Math.abs(fr.t[i] - tt); if (fr.lm[i] && d <= bd) { bd = d; best = fr.lm[i]; } }
+      if (!best) return NaN; const asp = opts.asp ?? fr.asp ?? fr.ballAsp ?? 1, x = (k) => best[k * 4] * asp, y = (k) => best[k * 4 + 1];
+      return Math.hypot((x(11) + x(12) - x(23) - x(24)) / 2, (y(11) + y(12) - y(23) - y(24)) / 2); };
+    for (const s of swings) s.grow = Math.log(torsoAt(s.tI + GROW_DT) / torsoAt(s.tI - GROW_DT));
+    swings = swings.filter((s) => !(Math.abs(s.grow) > GROW_MAX));
+  }
+  if (opts.causal && !opts.live && opts.endGuard !== false) { const tEnd = fr.t[fr.t.length - 1]; swings = swings.filter((s) => s.tI <= tEnd - END_GUARD); }
   { const keep = []; for (const s of [...swings].sort((a, b) => b.peakSpeed - a.peakSpeed)) if (keep.every((k) => Math.abs(k.tI - s.tI) >= SWING_GAP)) keep.push(s); swings = swings.filter((s) => keep.includes(s)); }
   // 섞어 치는 영상(자동)에서는 학습 모델로 한 번 더 가른다: 샷이 아닌 움직임(걷기·공 줍기·빈 동작)과 서브는 그라운드 채점에서 뺀다.
   // 불러온 영상과 촬영을 끝낸 뒤의 분석에만 쓴다(촬영 중에는 스윙 뒤 0.3초가 아직 없어 판정이 바뀔 수 있다).
