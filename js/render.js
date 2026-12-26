@@ -299,7 +299,8 @@ export function drawResult(ctx, an) {
     T(ctx, String(s.score), x + bw / 2, base - h - 16, n > 8 ? 28 : 36, C.text, 700, 'center');
     T(ctx, `${s.n}회`, x + bw / 2, base + 44, n > 8 ? 22 : 27, C.muted, 500, 'center');
   });
-  const weakTxt = summary.weak.length ? `가장 아쉬운 점: ${summary.weak[0].short}` : '큰 약점 없음';
+  const mkFound = (summary.mistakes || []).find((x) => x.found); // 채점 항목은 다 좋아도 실수 점검에서 잡힌 것이 있으면 그것을 적는다
+  const weakTxt = summary.weak.length ? `가장 아쉬운 점: ${summary.weak[0].short}` : mkFound ? `고칠 점: ${mkFound.title}` : '큰 약점 없음';
   T(ctx, `최고 ${summary.bestIdx + 1}회차 ${summary.best}점 · ${weakTxt}`, W / 2, 958, 30, C.text, 500, 'center');
   // 스윙이 3개보다 적으면 단계를 정하지 못해 가장 낮은 단계 기준으로 채점된다. 높은 점수가 실력으로 읽히지 않게 그 사실을 적는다.
   T(ctx, an.ladder && an.ladder.auto && an.swings.length < 3 ? `스윙 3개부터 단계를 정합니다 · 지금은 ${LEVELS[an.level].name} 기준` : `${LEVELS[an.level].name} 기준 채점`, W / 2, 1004, 24, C.muted, 500, 'center');

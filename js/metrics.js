@@ -737,7 +737,7 @@ function summarize(an) {
   const found = mistakes.filter((x) => x.found);
   if (found.some((x) => x.key === 'uneven')) homework.pop();
   // 같은 내용을 두 번 말하지 않게, 실수 처방이 이미 다루는 항목의 일반 조언은 뺀다
-  const covered = { armOnly: 'turn', finishCut: 'finish', uneven: 'speed', flatShoulder: 'tilt' };
+  const covered = { armOnly: 'turn', finishCut: 'finish', uneven: 'speed', flatShoulder: 'tilt', lowContact: 'elbow' };
   for (const x of found) { const p = weak.find((w) => w.key === covered[x.key]); if (p) { const i = homework.indexOf(p.tip); if (i >= 0) homework.splice(i, 1); } }
   homework.unshift(...found.map((x) => x.tip));
   if (!weak.length && !found.length) homework.unshift('큰 약점 없음 · 지금 자세로 반복해 굳히기');

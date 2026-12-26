@@ -62,6 +62,16 @@ export function prepState(s, an) {
 // 이론 근거가 약한 항목(theory.js의 fit: weak, 예: 그라운드 스트로크 팔꿈치 각도)도 말하지 않는다.
 const QUIET = new Set(['speed', 'power', 'twist']);
 export const silent = (stroke, key) => QUIET.has(key) || !advisable(stroke, key);
+// 서브의 토스·타점(2026-12-26): 채점 항목이 아니라 따로 본다. 화면의 실수 점검보다 판정선을 낮춰, 뚜렷할 때만 말한다
+// (초당 장수가 적으면 타점이 낮게 재질 수 있어서). 근거: theory.js voice.toss·voice.contact, research/level/l51~l53
+export const SERVE_CUE = { tossArm: '토스한 손 더 오래 들어요', lowContact: '더 높은 데서 맞혀요' };
+export const serveExtra = (s) => {
+  if (!s || s.lowConf) return [];
+  const o = [];
+  if (s.tossHold < 0.4 || s.tossH < 0.8) o.push('tossArm');
+  if (s.overHead < 0.3) o.push('lowContact');
+  return o;
+};
 export function coachLine(s, prev, an) {
   if (!s || s.lowConf || !Number.isFinite(s.score)) return null;
   // 몸이 거의 돌지 않은 움직임(준비 동작·공 줍기)은 스윙으로 잡혔더라도 말하지 않는다. 측정한 초보자 스윙도 47° 이상은 돌았다.
@@ -84,6 +94,11 @@ export function coachLine(s, prev, an) {
   const weaks = weakOf(s), prevWeak = prev ? weakOf(prev)[0] : null;
   const same = weaks[0] && prevWeak && prevWeak.key === weaks[0].key && !(weaks[0].score > prevWeak.score + 0.1);
   const weak = same && weaks[1] ? weaks[1] : weaks[0];
+  // 서브: 자세 항목이 다 괜찮거나 같은 말을 되풀이할 차례면 토스·타점을 말한다. 바로 앞 서브에서 한 말은 건너뛴다.
+  if (cfg.key === 'serve' && (!weak || (same && !weaks[1]))) {
+    const ex = serveExtra(s), exPrev = prev ? serveExtra(prev) : [], pick = ex.find((k) => !exPrev.includes(k)) || (weak ? null : ex[0]);
+    if (pick) return say(SERVE_CUE[pick]);
+  }
   if (!weak) return s.checks.some((c) => (c.key === 'speed' || c.key === 'power') && !c.hidden && c.score < 0.8) ? say('더 빠르게') : say('좋아요');
   const before = prev ? prev.checks.find((c) => c.key === weak.key) : null;
   if (before && before.score < 0.8 && weak.score > before.score + 0.1) return say('좋아졌어요');
@@ -95,5 +110,7 @@ export function coachLine(s, prev, an) {
 export function closingLine(an) {
   if (!an || !an.summary || !an.swings.length) return '수고했어요.';
   const late = an.swings.filter((x) => { const p = prepState(x, an); return p && p.late; }).length;
-  return `수고했어요. ${an.swings.length}개, 평균 ${an.summary.avg}점.${late >= 2 && late >= an.swings.length * 0.2 ? ` 준비가 늦은 스윙이 ${late}개 있었어요.` : ''}`;
+  const sv = an.cfg.key === 'serve' ? an.swings.map(serveExtra) : [], half = (k) => { const n = sv.filter((x) => x.includes(k)).length; return n >= 2 && n >= an.swings.length * 0.5 ? n : 0; };
+  const lowN = half('lowContact'), tossN = half('tossArm');
+  return `수고했어요. ${an.swings.length}개, 평균 ${an.summary.avg}점.${late >= 2 && late >= an.swings.length * 0.2 ? ` 준비가 늦은 스윙이 ${late}개 있었어요.` : ''}${lowN ? ` 타점이 낮은 서브가 ${lowN}개 있었어요.` : tossN ? ` 토스한 손을 일찍 내린 서브가 ${tossN}개 있었어요.` : ''}`;
 }

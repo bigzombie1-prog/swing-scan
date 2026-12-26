@@ -4,7 +4,7 @@ import { STROKES } from '../js/strokes.js';
 import { STANDARDS, LADDER } from '../js/standards.js';
 import { findMistakes } from '../js/mistakes.js';
 import { THEORY, REFS, BANNED, theoryOf, advisable } from '../js/theory.js';
-import { silent } from '../js/coach.js';
+import { silent, SERVE_CUE } from '../js/coach.js';
 
 const fails = [], notes = [];
 const fail = (m) => fails.push(m);
@@ -45,6 +45,7 @@ for (const sk of ['forehand', 'serve']) for (const m of findMistakes(sk, sw, 0.4
   texts.push([m.title + ' why', m.why], [m.title + ' tip', m.tip]); m.drills.forEach((d) => texts.push([m.title + ' 훈련', d]));
 }
 for (const [k, t] of Object.entries(THEORY.voice)) okTheory(t, `음성 · ${k}`);
+for (const [k, c] of Object.entries(SERVE_CUE)) texts.push([`음성 · 서브 ${k}`, c]);
 for (const [where, txt] of texts) for (const b of BANNED) if (b.re.test(txt || '')) fail(`${where}: 금지 문구 「${txt}」 — ${b.why}`);
 
 console.log(`점검한 문구 ${texts.length}개 · 항목 ${Object.values(STROKES).reduce((a, c) => a + c.checks.length, 0)}개`);
