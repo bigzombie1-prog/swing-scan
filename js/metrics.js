@@ -275,6 +275,7 @@ const UNCOIL_MIN = 30; // 임팩트 앞뒤 0.3초 사이에 어깨가 이만큼(
 const SWING_NEAR = 0.4, SWING_GAP = 1.0; // 스윙 후보를 잡는 간격(초)과, 스윙으로 세는 것들 사이의 최소 간격(초)
 const GROW_MAX = 0.7, GROW_DT = 0.8; // 스윙 앞뒤 0.8초 사이에 화면 속 몸통 길이가 이 비율(자연로그, 0.7 ≈ 2배) 넘게 달라지면 카메라로 걸어오거나 멀어지는 중이다
 const END_GUARD = 2.5; // 앱으로 찍은 기록은 끝내기를 누르러 걸어오는 마지막 몇 초를 스윙으로 세지 않는다
+const SERVE_REACH = 0.2, SERVE_GAP = 2.5; // 서브: 임팩트 때 치는 손목이 어깨선보다 몸통 길이의 0.2배 넘게 위에 있어야 하고, 2.5초 안에는 한 번만 센다
 const MOVE_MIN_SPEED = 2.0, MOVE_MIN_ARC = 0.6; // 스윙으로 세는 최소 손목 속도(m/s)와 이동 길이(m). 근거는 analyze 안 주석
 function findPeaks(v, t, minH, minGap, tailGuard) {
   const n = v.length, cand = [];
@@ -611,6 +612,13 @@ export function analyze(fr, opts = {}) {
     swings = swings.filter((s) => !(Math.abs(s.grow) > GROW_MAX));
   }
   if (opts.causal && !opts.live && opts.endGuard !== false) { const tEnd = fr.t[fr.t.length - 1]; swings = swings.filter((s) => s.tI <= tEnd - END_GUARD); }
+  // 서브 한 번에는 손목 속도 봉우리가 셋 생긴다: 라켓을 내려 뒤로 빼는 준비, 임팩트, 치고 난 뒤 팔이 내려오는 마무리. 예전에는 셋을 모두 서브로 셌다(서브 2번이 6번).
+  // 임팩트만 손목이 어깨 위에 있다. 갤럭시탭 영상에서 임팩트는 어깨선 위로 몸통 길이의 0.50·0.62배, 준비·마무리는 −0.12배 아래였다.
+  if (cfg.key === 'serve') {
+    const wi = hand === 'L' ? 15 : 16;
+    for (const s of swings) { let best = NaN; for (let k = Math.max(0, indexAt(fr.t, s.tI - 0.13)); k <= Math.min(S.n - 1, indexAt(fr.t, s.tI + 0.13)); k++) { const a = fr.lm[k]; if (!a) continue; const sh = (a[11 * 4 + 1] + a[12 * 4 + 1]) / 2, hp = (a[23 * 4 + 1] + a[24 * 4 + 1]) / 2, v = (sh - a[wi * 4 + 1]) / (hp - sh); if (!(v <= best)) best = v; } s.reach = best; }
+    if (opts.reach !== false) swings = swings.filter((s) => { const ok = !(s.reach < SERVE_REACH); return ok; });
+  }
   { const keep = []; for (const s of [...swings].sort((a, b) => b.peakSpeed - a.peakSpeed)) if (keep.every((k) => Math.abs(k.tI - s.tI) >= SWING_GAP)) keep.push(s); swings = swings.filter((s) => keep.includes(s)); }
   // 섞어 치는 영상(자동)에서는 학습 모델로 한 번 더 가른다: 샷이 아닌 움직임(걷기·공 줍기·빈 동작)과 서브는 그라운드 채점에서 뺀다.
   // 불러온 영상과 촬영을 끝낸 뒤의 분석에만 쓴다(촬영 중에는 스윙 뒤 0.3초가 아직 없어 판정이 바뀔 수 있다).
@@ -629,6 +637,14 @@ export function analyze(fr, opts = {}) {
       return true;
     });
   }
+  // 서브 모드: 학습 모델이 서브가 아니라고 분명히 본 움직임(그라운드 스트로크, 공 줍기 등)은 서브로 세지 않는다. 서브일 확률 0.3 아래만 뺀다(놓치는 쪽을 줄이려고 느슨하게).
+  out.modelNotServe = 0;
+  if (cfg.key === 'serve' && fastEnough && !opts.live && !opts.causal && opts.shotModel !== false) {
+    const asp = opts.asp ?? fr.asp ?? fr.ballAsp;
+    swings = swings.filter((s) => { const j = judgeSwing(fr.t, fr.lm, asp, s.tI, hand); if (!j || j.serve >= 0.3) return true; out.modelNotServe++; return false; });
+  }
+  // 서브는 2.5초 안에 한 번만 센다. 위의 검사를 통과한 것들 가운데서 가장 빠른 하나를 남긴다(검사 전에 고르면 마무리 동작이 뽑혔다가 버려지며 진짜 서브까지 사라진다).
+  if (cfg.key === 'serve') { const keep = []; for (const s of [...swings].sort((a, b) => b.peakSpeed - a.peakSpeed)) if (keep.every((k) => Math.abs(k.tI - s.tI) >= SERVE_GAP)) keep.push(s); swings = swings.filter((s) => keep.includes(s)); }
 
   // 속도는 가장 빠른 스윙과 견준다. 실시간 촬영(causal)에서는 "그 스윙까지" 가장 빨랐던 것과 견준다.
   // 그래야 뒤에 더 빠른 스윙이 나와도, 이미 말해 준 앞 스윙의 점수가 소급해서 깎이지 않는다.
